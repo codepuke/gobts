@@ -421,10 +421,10 @@ its message without a terminator.
 - **Built-in codecs throw plain `Error`** (`TimeCodec`, `UuidCodec` on a wrong
   length or version), so a hostile stream decoded with `DEFAULT_CODECS` raises a
   non-library error. Probably `GobDecodeError`.
-- **Wire field names become plain-object keys** in `GobObject.fields`; a
-  hostile field named `__proto__` sets that object's prototype (no global
-  pollution). `Object.create(null)` or a `Map` would close it; check what
-  `toEqual`-based tests and consumers rely on first.
+- ~~**Wire field names become plain-object keys** in `GobObject.fields`; a
+  hostile field named `__proto__` sets that object's prototype.~~ Fixed: fields
+  are defined as own properties (`Object.defineProperty`), so the object keeps
+  `Object.prototype` and `__proto__` is an ordinary field.
 - **The encoder cannot put non-struct values in an interface** (scalars,
   slices, maps); the decoder now reads them from Go. Would need a way to name
   the Go type (`"int"`, `"[]int"`) in the API.

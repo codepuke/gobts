@@ -499,3 +499,24 @@ describe('fuzz', () => {
     fc.assert(fc.property(fc.uint8Array({ maxLength: 96 }), bytes => drain(bytes)), { numRuns: 3000 });
   });
 });
+
+describe('hostile field names', () => {
+  test('a field named __proto__ is an own property, not the prototype', () => {
+    const bytes = stream(
+      def(66n, w => structType(w, 66n, 'Inner', [['Evil', INT]])),
+      def(65n, w => structType(w, 65n, 'Outer', [['__proto__', 66n]])),
+      body(w => {
+        w.writeInt(65n);
+        w.writeUInt(1n);                  // field 0, __proto__: an Inner
+        w.writeUInt(1n); w.writeInt(7n);  //   Evil = 7
+        w.writeUInt(0n);                  //   end of Inner
+        w.writeUInt(0n);                  // end of Outer
+      }),
+    );
+    const v = new GobDecoder(bytes).decode<GobObject>();
+    expect(Object.getPrototypeOf(v.fields)).toBe(Object.prototype);
+    expect(Object.hasOwn(v.fields, '__proto__')).toBe(true);
+    expect(v.get('__proto__')).toBeInstanceOf(GobObject);
+    expect('type' in v.fields).toBe(false);
+  });
+});

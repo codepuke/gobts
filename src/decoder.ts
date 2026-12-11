@@ -438,7 +438,7 @@ export class GobDecoder {
     // Pre-populate all fields with their zero values.
     const fields: Record<string, unknown> = {};
     for (const f of structT.fields) {
-      fields[f.name] = this._zeroValue(f.id);
+      setField(fields, f.name, this._zeroValue(f.id));
     }
 
     const r = this._msg;
@@ -457,7 +457,7 @@ export class GobDecoder {
       }
       fieldNum += Number(delta);
       const fieldDef = structT.fields[fieldNum]!;
-      fields[fieldDef.name] = this._decodeValue(fieldDef.id);
+      setField(fields, fieldDef.name, this._decodeValue(fieldDef.id));
     }
 
     const typeName = structT.common.name;
@@ -581,4 +581,14 @@ export class GobDecoder {
     }
     return new GobEncoded(typeName, data);
   }
+}
+
+/**
+ * Sets a struct field on a decoded fields object as an own property. Field
+ * names come from the stream, and plain assignment of a name such as
+ * `__proto__` would invoke Object.prototype's setter and replace the object's
+ * prototype instead of adding a field.
+ */
+function setField(fields: Record<string, unknown>, name: string, value: unknown): void {
+  Object.defineProperty(fields, name, { value, writable: true, enumerable: true, configurable: true });
 }
