@@ -41,7 +41,7 @@ src/
 ├── infer.ts            # InferSchema<S> — type-level only, no runtime
 ├── encoder.ts          # GobEncoder
 ├── decoder.ts          # GobDecoder
-├── errors.ts           # GobError / GobDecodeError / GobEncodeError / EndOfStreamError
+├── errors.ts           # GobError / GobDecodeError / GobEncodeError / EndOfStreamError / UnexpectedEndOfStreamError
 └── codecs/
     ├── index.ts        # DEFAULT_CODECS
     ├── time.ts         # Date ↔ time.Time
@@ -78,7 +78,7 @@ These are non-negotiable. If a change seems to require violating one, stop and a
 - **`bigint` is the default for 64-bit ints.** Never silently coerce `int64` to `number` — it loses precision above `2^53 - 1`. The user converts with `Number(x)` when they know it's safe.
 - **`Uint8Array` is the canonical byte type.** Not `Buffer`, not `ArrayBuffer`. Buffers from Node consumers ARE `Uint8Array` instances and flow through unchanged.
 - **Caller owns any streams they wrap around us.** `GobEncoder` and `GobDecoder` expose a buffer-based API (`feed()`, `bytes()`). We do not open, close, or manage external streams.
-- **`EndOfStreamError` for EOS.** `decode()` throws; `tryDecode()` returns `{ ok: false }`. Never swallow EOS silently.
+- **`EndOfStreamError` for EOS.** `decode()` throws; `tryDecode()` returns `{ ok: false }`. Never swallow EOS silently. Only a clean end between values is EOS; a buffer that ends partway through a value is `UnexpectedEndOfStreamError` (a `GobDecodeError`), after which the decoder has rolled back so the call can be retried once `feed()` adds bytes.
 - **No external runtime dependencies.** Browser/Node/Bun built-ins only (`Uint8Array`, `DataView`, `TextEncoder`, `TextDecoder`, `Map`, `Set`, `Symbol`, `bigint`). Dev deps are fine.
 - **No `DataView` for variable-length ints.** Use it only for the fixed-width float64 → Uint8Array conversion. The uint encoding is hand-rolled byte math.
 - **Schema + `InferSchema<S>` is the primary path for types.** No decorators. No runtime validation of values against schemas — that's Zod's job.
@@ -95,8 +95,10 @@ Bugs here are silent and expensive. Every change that touches encoding or decodi
 - **Top-level non-struct values are singleton-wrapped:** `0x00 value`. The `0x00` precedes the value.
 - **User type IDs start at 65.** Go's pre-decrement allocates the first type as 64; we match Go's stated constant for determinism.
 - **Interface inline type defs end on a positive type ID**, not EOF and not `0x00`. The positive int IS the concrete value's type ID.
-- **Interface concrete values have an inner `uint N` byte-count wrapper** inside the message payload. Different from top-level struct framing.
-- **Interface concrete types must have ONLY an inline type def**, never a top-level one. Go's decoder raises "duplicate type received" otherwise. This bug cost a full session in the C# port — land the test case on day one.
+- **An interface value can span messages.** A type definition flushes the buffer being filled: at the top level it ends the message and the value — and the rest of the enclosing struct — continues in the next message; inside another interface's value it becomes a delimited chunk, and the decoder skips the uint length that follows it. Decoder and encoder both use one cursor/writer stack per value, ported from encoding/gob (`decodeTypeSequence`, `encodeInterface`). The `iface_*` fixtures pin it.
+- **Interface concrete values have an inner `uint N` byte-count wrapper**, but it is advisory: with a nested interface it covers only the first chunk. Decode in place; never slice `N` bytes.
+- **Every type is defined exactly once per stream**, wherever it is first needed (top-level message or inline). Go's decoder raises "duplicate type received" otherwise. This bug cost a full session in the C# port — land the test case on day one.
+- **Wire counts are hostile.** Type IDs are int32 (check as bigint before `Number()`), deltas are bounds-checked as bigints, counts never size an allocation, nesting is capped at `maxDepth`. `tests/robustness.test.ts` pins each.
 - **Nested struct fields are unwrapped** — no type-def, no byte-count prefix, just raw delta-encoded bytes + `0x00`.
 - **`BinaryMarshaler` type names on the wire are unqualified** (`"Time"`, `"UUID"`) — from Go's `reflect.Type.Name()`. This is distinct from `interface{}` concrete-type registration, which uses qualified names (`"main.Point"`).
 - **`time.Time` is a `GobEncoder`, NOT a `BinaryMarshaler`.** The `TimeCodec` must advertise `kind: 'gob'` — wire-type field index 4 (`GobEncoderT`). Using `'binary'` produces bytes Go rejects. The C# port hit this; preempt it here.
@@ -117,7 +119,7 @@ When in doubt, re-read the "Lessons Learned" section of `PRD.md`.
 - `Uint8Array` slices via `.subarray(start, end)` for zero-copy views; use `.slice()` only when ownership must not be shared.
 - `TextEncoder` / `TextDecoder` for UTF-8. Construct once and cache per encoder/decoder instance.
 - Discriminated unions for `GobFieldType` variants. Each variant has a `readonly kind` string literal.
-- Exceptions: `GobDecodeError` / `GobEncodeError` for format errors; `EndOfStreamError` for EOS; `TypeError` for type mismatches in `decode<T>()` (matches JS convention); `GobEncodeError` at schema construction for unsupported types.
+- Exceptions: `GobDecodeError` / `GobEncodeError` for format errors; `EndOfStreamError` for a clean EOS, `UnexpectedEndOfStreamError` for a partial value; `TypeError` for type mismatches in `decode<T>()` (matches JS convention); `GobEncodeError` at schema construction for unsupported types.
 - Use `// @ts-expect-error` only with a comment explaining why. Never `// @ts-ignore`.
 
 ## Testing workflow

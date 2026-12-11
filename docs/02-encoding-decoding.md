@@ -46,9 +46,17 @@ manages one.
 
 ## End of stream
 
-`decode()` throws `EndOfStreamError` when the buffer is exhausted; `tryDecode()`
-reports it as `{ ok: false }` instead. End of stream is never swallowed
-silently, so a partial message cannot be mistaken for a complete one.
+`decode()` throws `EndOfStreamError` when the buffer ends cleanly between two
+values; `tryDecode()` reports it as `{ ok: false }` instead. End of stream is
+never swallowed silently, so a partial message cannot be mistaken for a complete
+one.
+
+A buffer that ends partway through a value — inside a message, or between the
+messages of a value that spans several — is different. `decode()` throws
+`UnexpectedEndOfStreamError` and consumes nothing, so the same call succeeds once
+`feed()` has supplied the rest. `tryDecode()` returns `{ ok: false }` here too,
+since the rest may still be on its way; `hasMore()` tells the two cases apart,
+staying `true` while a partial value is buffered.
 
 :::examples end-of-stream
 
@@ -69,9 +77,10 @@ Every error class extends `GobError`, which extends `Error`.
 
 | Class | Raised when |
 |---|---|
-| `GobDecodeError` | The wire data is malformed or references an unknown type |
+| `GobDecodeError` | The wire data is malformed, references an unknown type, or nests deeper than `maxDepth` |
+| `UnexpectedEndOfStreamError` | The buffer ended partway through a value (a `GobDecodeError`) |
 | `GobEncodeError` | A value is out of range, or a schema is unsupported |
-| `EndOfStreamError` | The buffer ran out mid-value |
+| `EndOfStreamError` | The buffer ended cleanly between two values |
 | `TypeError` | A decoded value does not match the type asserted in `decode<T>()` |
 
 Note that a `bigint` outside `[-(2^63), 2^63 - 1]` raises `GobEncodeError`

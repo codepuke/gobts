@@ -23,9 +23,27 @@ Two details are easy to get wrong here:
   contrast, are unqualified. Go builds the qualified name from the full import
   path, so a type outside `package main` is `"github.com/you/pkg.Point"` — not
   `"pkg.Point"`.
-- A concrete type used behind an interface gets an **inline type definition
-  only** — never also a top-level one. Emitting both makes Go's decoder fail
-  with "duplicate type received".
+- Every type is defined **once per stream**, where the stream first needs it.
+  For a concrete type behind an interface, that is inside the interface value
+  that first holds it. A second definition makes Go's decoder fail with
+  "duplicate type received", so the encoder remembers what it has sent.
+
+### Nested interfaces
+
+An interface can hold a struct that holds another interface, and the inner
+concrete type may be new to the stream too. Go then writes its definition in
+the middle of the outer value, and the layout depends on where that happens:
+
+- **At the top level**, a definition ends the current message. The value
+  carries on in the next message, and so does whatever follows the interface in
+  the enclosing struct.
+- **Inside another interface's value**, the definition is written into that
+  value as a delimited chunk.
+
+So an interface's byte count covers only the first chunk of its value. The
+decoder ignores it and reads the value in place, as Go's own decoder does, and
+the encoder writes the same layout Go does. Both directions are checked against
+Go for three levels of nesting and for interfaces inside slices and maps.
 
 ### Two names, one value
 

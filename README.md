@@ -245,7 +245,9 @@ for (const value of dec) {
 }
 ```
 
-`decode()` throws `EndOfStreamError` at end of stream. `tryDecode()` returns `{ ok: false }` instead.
+`decode()` throws `EndOfStreamError` when the buffer ends cleanly between two values. `tryDecode()` returns `{ ok: false }` instead.
+
+If the buffer ends partway through a value, `decode()` throws `UnexpectedEndOfStreamError` and consumes nothing, so the same call succeeds after `feed()` supplies the rest. `tryDecode()` returns `{ ok: false }` in that case too; `hasMore()` stays `true` while a partial value is buffered, which is how to tell a truncated stream from a finished one.
 
 ---
 
@@ -392,13 +394,16 @@ The `kind` must match how the Go type is registered in its package (`encoding.Go
 ## Errors
 
 ```ts
-import { GobDecodeError, GobEncodeError, EndOfStreamError } from 'gobts';
+import {
+  GobDecodeError, GobEncodeError, EndOfStreamError, UnexpectedEndOfStreamError,
+} from 'gobts';
 
 try {
   decode(malformedBytes);
 } catch (e) {
-  if (e instanceof EndOfStreamError) { /* buffer exhausted */ }
-  if (e instanceof GobDecodeError)   { /* malformed wire data */ }
+  if (e instanceof EndOfStreamError)           { /* clean end, between values */ }
+  if (e instanceof UnexpectedEndOfStreamError) { /* ended partway through a value */ }
+  if (e instanceof GobDecodeError)             { /* malformed wire data (includes the above) */ }
 }
 
 try {
@@ -526,6 +531,8 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&p)
 
 - **Collection wire types use an empty `CommonType.Name`.** The `Id` field arrives with delta=2, skipping the absent `Name`. This is the most common source of off-by-one delta bugs.
 
+- **An interface value can span messages.** When an interface holds a concrete type the stream has not defined yet, Go writes the definition in the middle of the value. At the top level that ends the message and the value continues in the next one; inside another interface's value it becomes a delimited chunk of that value, so the interface's byte count covers only the first chunk. gobts reads and writes this layout as Go does, and defines each type once per stream.
+
 ---
 
 ## Limitations
@@ -536,7 +543,9 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&p)
 - **No async API in v1.** Use `decoder.feed()` inside a chunk loop for streaming over WebSockets or Node streams.
 - **Array length not preserved.** `[3]int` decodes to `bigint[]` of length 3; re-encode with `ArrayOf(GOB_INT, 3)` to restore wire fidelity.
 - **Map ordering is non-deterministic** in Go. Byte-level comparison of map-containing gob streams is unreliable — decode and compare structurally.
-- **No recursive types.** Self-referential structs are not supported.
+- **No recursive schemas.** A `Schema` cannot refer to itself, so a self-referential struct cannot be encoded. Decoding one from Go works.
+- **Decoded nesting is capped** at `DecodeOptions.maxDepth` levels (default `DEFAULT_MAX_DEPTH` = 1,000); deeper values throw `GobDecodeError`. A self-referential Go type lets a hostile stream nest one level per byte. Node's default stack holds about 1,500 levels of the deepest shape, so raise the limit only with a bigger stack.
+- **Messages are capped at 1 GiB** (`MAX_MESSAGE_SIZE`). Counts and lengths from the wire never size an allocation on their own.
 - **`bigint` values outside `[-(2^63), 2^63-1]` throw `GobEncodeError`** — no silent truncation.
 - **`SemanticType` conversion is encode-side only.** The decoder has no schema to infer the semantic type from; it returns the underlying wire primitive (`bigint`, `number`, `string`, etc.). Apply your conversion after decoding.
 

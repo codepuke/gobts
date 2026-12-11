@@ -451,6 +451,8 @@ export interface DecodeOptions {
   codecs?: CodecMap;
   /** Map Go type names to TS constructor/factory; otherwise returns GobObject. */
   registry?: Map<string, (fields: Record<string, unknown>) => unknown>;
+  /** Deepest value nesting followed before GobDecodeError. Default DEFAULT_MAX_DEPTH (1000). */
+  maxDepth?: number;
 }
 ```
 
@@ -499,11 +501,14 @@ export class GobDecoder {
   feed(bytes: Uint8Array): void;
 
   /** Decode the next complete value.
-   *  Throws EndOfStreamError when the buffer is exhausted.
+   *  Throws EndOfStreamError when the buffer ends cleanly between values.
+   *  Throws UnexpectedEndOfStreamError when it ends partway through a value;
+   *  nothing is consumed, so the call can be retried after feed().
    *  Throws GobDecodeError on malformed data. */
   decode<T = unknown>(): T;
 
-  /** Attempt to decode; returns { ok: false } at end of stream. */
+  /** Attempt to decode; returns { ok: false } when no complete value is
+   *  buffered (clean end, or a partial value awaiting feed()). */
   tryDecode<T = unknown>(): { ok: true; value: T } | { ok: false };
 
   /** Register a TS factory for a Go struct name. */
@@ -555,10 +560,11 @@ Subpath imports keep the codec bundles out of apps that don't need them — a sc
 export class GobError extends Error {}
 export class GobDecodeError extends GobError {}   // malformed wire data
 export class GobEncodeError extends GobError {}   // unsupported type, schema error
-export class EndOfStreamError extends GobError {} // buffer exhausted during decode
+export class EndOfStreamError extends GobError {} // buffer ended cleanly between values
+export class UnexpectedEndOfStreamError extends GobDecodeError {} // buffer ended partway through a value
 ```
 
-`tryDecode()` returns `{ ok: false }` instead of throwing `EndOfStreamError`. Matches the C# `TryDecode` convention.
+`tryDecode()` returns `{ ok: false }` instead of throwing either end-of-stream error. Matches the C# `TryDecode` convention. `hasMore()` stays true while a partial value is buffered, which separates a truncated stream from a finished one.
 
 ---
 
@@ -733,14 +739,14 @@ Using a scoped `GobReader` on the message slice gives us bounds-checking for fre
 4. Decode field value by field type ID; advance to next delta.
 5. Build `GobObject` or call registered factory.
 
-**Interface decoding** — the hardest part, same landmines as pygob/gobdotnet:
+**Interface decoding** — the hardest part. Port encoding/gob's `decodeInterface` and `decodeTypeSequence`; one message reader serves the whole value and is reloaded with the next message when it runs out:
 
-1. `typeName = reader.readString()` — if empty, nil interface → return `null`.
-2. Inline type definition loop ends when a **positive** typeId is read (that positive int IS the concrete value's type ID).
-3. Read `uint byteCount` wrapper inside the message payload.
-4. Decode struct payload of that many bytes.
+1. `typeName` — uint length (capped at 1024) and bytes; empty → nil interface → `null`.
+2. Type sequence: read a type ID; negative → a definition follows. When the message is used up, continue in the next message (at the top level each definition ends the message). If bytes remain after a definition, skip one uint: inside another interface's value, a definition is followed by the length of the next delimited chunk. A positive ID ends the sequence: it is the concrete type.
+3. Read and ignore the `uint byteCount`: it is advisory, and covers only the first chunk when a nested interface's definition splits the value.
+4. Decode the concrete value in place as a top-level value (struct deltas, or `0x00` then the value). The enclosing value then carries on wherever the reader is, possibly in a later message.
 
-The deferred-message pattern (Go splits interface encoding across message N and N+1) requires the same substitution pass the C# port implemented. Re-use the same approach.
+**Hostile input:** type IDs are int32; field deltas are bounds-checked as bigints; counts never size an allocation (an element may not start at the end of a message); messages are capped at 1 GiB; nesting is capped at `maxDepth`, and an engine stack overflow is reported as `GobDecodeError`.
 
 ### Phase 4 — Encoder (`encoder.ts`)
 
@@ -755,7 +761,7 @@ The deferred-message pattern (Go splits interface encoding across message N and 
 
 **Struct payload encoding** — standard delta arithmetic with zero-value omission. Same as pygob/gobdotnet.
 
-**Interface fields:** inline type def + deferred concrete value message. Track `topLevelSchemas` vs `inlineSchemas` as two separate sets — interface concrete types must have ONLY an inline type def, never a top-level one, or Go's decoder raises "duplicate type received." This bug cost a full session in the C# port; land it as a test case on day one.
+**Interface fields:** port encoding/gob's `encodeInterface` and `sendTypeDescriptor`. Allocate type IDs separately from sending definitions, and keep one set of sent type IDs: each type is defined once per stream, wherever it is first needed, or Go's decoder raises "duplicate type received." A definition is appended to the buffer being filled and that buffer is flushed to the innermost writer of a writer stack: at the top level that ends the message (the value continues in the next one); inside an interface's concrete value, which is encoded with the interface's own buffer pushed as the writer, it writes a delimited chunk into the enclosing value. The concrete value follows its type ID as one delimited chunk.
 
 **Zero-value detection:**
 
@@ -908,7 +914,7 @@ These are the gotchas that cost the most time in the prior ports. Address them e
 
 ### 1. Interface Fields Use Two Different Framing Schemes
 
-Interface concrete-type definitions are embedded **inline** in the struct payload — not as separate framed messages. Inline defs end when a **positive** type ID is read (that positive int is the concrete value's type ID, not another type def signal). The concrete value is then wrapped in a `uint byteCount` prefix within the same message — or in a subsequent top-level message (the deferred pattern).
+Interface concrete-type definitions follow the type name inside the value. A definition flushes the buffer being filled: at the top level it ends the message, and the value (and the rest of the enclosing struct) continues in the next message; inside another interface's value it becomes a delimited chunk, followed by the length of the next chunk. The definitions end when a **positive** type ID is read (the concrete value's type ID). The concrete value follows a `uint byteCount` that covers only its first chunk, so decode it in place rather than slicing that many bytes. (Corrected 2026-12-11: an earlier "deferred message" reading of this broke on every nested interface.)
 
 ### 2. Empty `CommonType.Name` for Collection Types
 
@@ -948,7 +954,7 @@ No type def, no byte-count prefix — just raw delta-encoded bytes + `0x00` term
 
 ### 11. Interface Concrete Value Has an Inner Byte-Count Wrapper
 
-Plus interface concrete types must use ONLY an inline type def — never a top-level one. This was session-long bug hunt in the C# port. Write the test on day one.
+The count is advisory (see 1). Plus every type is defined exactly once per stream, wherever it is first needed — a second definition is "duplicate type received" in Go. This was session-long bug hunt in the C# port. Write the test on day one.
 
 ### 12. Bool Must Be Checked Before Int
 

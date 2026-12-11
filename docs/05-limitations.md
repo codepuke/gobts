@@ -19,7 +19,19 @@ title: Limitations and Performance
   3; re-encode with `ArrayOf(GOB_INT, 3)` to restore wire fidelity.
 - **Map ordering is non-deterministic**, so byte-level comparison of
   map-containing streams is unreliable. Compare decoded values.
-- **No recursive types.** Self-referential structs are not supported.
+- **No recursive schemas.** A `Schema` cannot refer to itself, so a
+  self-referential struct cannot be encoded. Decoding one from Go works.
+- **Decoded nesting is capped.** A self-referential Go type (`type S []S`, or a
+  linked list through an interface) lets a stream nest one level per byte, so
+  the decoder follows at most `maxDepth` levels (`DecodeOptions`, default
+  `DEFAULT_MAX_DEPTH` = 1,000) and rejects deeper values with `GobDecodeError`.
+  Node's default stack holds about 1,500 levels of the deepest shape; raise the
+  limit only with a bigger stack (`node --stack-size=…`). Past the stack, the
+  overflow is still reported as a `GobDecodeError`.
+- **Messages are capped at 1 GiB** (`MAX_MESSAGE_SIZE`). A longer declared
+  length is rejected as corrupt before any of it is buffered. Element counts and
+  string lengths are never trusted to size an allocation: a hostile message
+  fails on the bytes it actually has.
 - **No async API.** Drive `decoder.feed()` from your own chunk loop for
   WebSocket or Node stream sources.
 
