@@ -29,15 +29,40 @@ export class Complex {
 // GobEncoded — opaque bytes for a marshaler type without a registered codec
 // ---------------------------------------------------------------------------
 
+/**
+ * Which Go interface wrote a marshaler value's bytes: `GobEncoder` (`'gob'`),
+ * `encoding.BinaryMarshaler` (`'binary'`) or `encoding.TextMarshaler`
+ * (`'text'`). Each is a different wire type, and Go decodes a value only from
+ * the kind its type implements.
+ */
+export type MarshalerKind = 'gob' | 'binary' | 'text';
+
+/**
+ * A marshaler value kept as its raw bytes: what the decoder returns for a type
+ * with no codec registered, or one whose codec cannot represent the value.
+ * The encoder writes it back verbatim, as the marshaler kind it came from,
+ * without consulting any codec, so a decoded value always round-trips.
+ */
 export class GobEncoded {
+  /** The unqualified Go type name from the wire (`"Time"`); empty when Go sent none. */
   readonly typeName: string;
   readonly data: Uint8Array;
+  readonly kind: MarshalerKind;
 
-  constructor(typeName: string, data: Uint8Array) {
+  constructor(typeName: string, data: Uint8Array, kind: MarshalerKind) {
     this.typeName = typeName;
     this.data = data;
+    this.kind = kind;
   }
 }
+
+/**
+ * Returned by a codec's `decode()` for bytes that are well formed but that its
+ * TypeScript type cannot represent, such as a `time.Time` outside the range of
+ * a `Date`. The decoder then returns the value as a `GobEncoded`, which
+ * re-encodes to the same bytes. Malformed bytes should throw instead.
+ */
+export const KEEP_ENCODED: unique symbol = Symbol('gobts.keepEncoded');
 
 // ---------------------------------------------------------------------------
 // GobFieldType — discriminated union for field type descriptors
@@ -73,7 +98,7 @@ export interface StructField {
 export interface MarshalerField {
   readonly kind: 'marshaler';
   readonly typeName: string;
-  readonly marshalerKind: 'gob' | 'binary' | 'text';
+  readonly marshalerKind: MarshalerKind;
 }
 
 export interface SemanticField<T = unknown> {
@@ -132,13 +157,28 @@ export class Schema<out F extends FieldMap = FieldMap> {
 
 export class GobObject {
   readonly type: string;
-  readonly schema: Schema | undefined;
   readonly fields: Readonly<Record<string, unknown>>;
+  #schema: Schema | (() => Schema) | undefined;
 
-  constructor(type: string, fields: Record<string, unknown>, schema?: Schema) {
+  /**
+   * `schema` describes the struct to the encoder, so the object can be
+   * re-encoded as it is. The decoder passes a function, which builds the
+   * schema from the stream's type definitions the first time it is read.
+   */
+  constructor(type: string, fields: Record<string, unknown>, schema?: Schema | (() => Schema)) {
     this.type = type;
     this.fields = fields;
-    this.schema = schema;
+    this.#schema = schema;
+  }
+
+  /**
+   * The struct's schema: the one passed to the constructor, or, for a decoded
+   * struct, the one its wire type describes, with marshaler fields as
+   * `Marshaler(name, kind)`.
+   */
+  get schema(): Schema | undefined {
+    if (typeof this.#schema === 'function') this.#schema = this.#schema();
+    return this.#schema;
   }
 
   get(key: string): unknown {
@@ -199,7 +239,7 @@ export function ArrayOf(elem: GobFieldType, length: number): ArrayField {
   return { kind: 'array', elem, length };
 }
 
-export function Marshaler(typeName: string, marshalerKind: 'gob' | 'binary' | 'text'): MarshalerField {
+export function Marshaler(typeName: string, marshalerKind: MarshalerKind): MarshalerField {
   return { kind: 'marshaler', typeName, marshalerKind };
 }
 

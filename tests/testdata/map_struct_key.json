@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "key": {
+        "A": 1,
+        "B": 2
+      },
+      "value": "x"
+    }
+  ],
+  "type": "map_struct_key"
+}

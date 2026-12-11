@@ -1,0 +1,20 @@
+{
+  "type": "time_list",
+  "values": [
+    {
+      "nsec": 0,
+      "offset_seconds": -17762,
+      "unix": -3786764638
+    },
+    {
+      "nsec": 0,
+      "offset_seconds": 0,
+      "unix": 9404918380800
+    },
+    {
+      "nsec": 0,
+      "offset_seconds": 0,
+      "unix": -9529252819200
+    }
+  ]
+}

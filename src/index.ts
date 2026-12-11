@@ -4,6 +4,7 @@ export {
   Complex,
   GobEncoded,
   GobObject,
+  KEEP_ENCODED,
   Schema,
   GOB_BOOL,
   GOB_INT,
@@ -28,6 +29,7 @@ export type {
   ArrayField,
   StructField,
   MarshalerField,
+  MarshalerKind,
   SemanticField,
   FieldMap,
 } from './types.ts';

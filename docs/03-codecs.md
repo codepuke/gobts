@@ -8,8 +8,11 @@ Go types that implement `GobEncoder`, `BinaryMarshaler`, or `TextMarshaler`
 appear on the wire as opaque bytes tagged with a type name. A codec is the
 translation between those bytes and a native TypeScript value.
 
-Without a codec, such a value decodes to a `GobEncoded` — the type name and the
-raw bytes, undisturbed.
+Without a codec, such a value decodes to a `GobEncoded`: the type name, the raw
+bytes, undisturbed, and the marshaler `kind` the bytes came from (`'gob'`,
+`'binary'` or `'text'`). The encoder writes a `GobEncoded` back verbatim, as the
+same kind, without consulting any codec, so a decoded value always re-encodes to
+the bytes it came from.
 
 Codecs ship as separate entry points so applications that only move scalars
 never pull them in:
@@ -40,7 +43,15 @@ advertise `kind: 'gob'` so the encoder emits wire-type field index 4
 `Date` stores UTC milliseconds and nothing else, so three things are lost in
 both directions: sub-millisecond precision, the timezone offset, and the IANA
 zone name. Encoded values always carry the UTC sentinel. Register a custom codec
-if you need nanosecond or offset fidelity.
+if you need nanosecond or offset fidelity, or decode without a codec: the
+`GobEncoded` keeps every bit.
+
+The codec accepts exactly what Go's `Time.UnmarshalBinary` accepts: version 1,
+15 bytes, and version 2, 16 bytes, which Go writes when the zone offset is not a
+whole number of minutes (local mean time, in zones before 1900 or so). Any other
+length or version is a `GobDecodeError`. A well-formed time that a `Date`
+cannot hold, more than about 275,000 years from 1970, decodes to a `GobEncoded`
+instead of an Invalid Date, and re-encodes unchanged.
 
 ## uuid.UUID
 
@@ -56,3 +67,18 @@ A `Codec<T>` declares its kind and converts in both directions. Register it on
 the encoder, the decoder, or both, under the Go type's unqualified name.
 
 :::examples custom-marshaler
+
+`decode()` should accept exactly the bytes the Go type's own unmarshal method
+accepts, and throw on anything else. For bytes that are well formed but that
+`T` cannot represent, it returns `KEEP_ENCODED`, and the decoder hands back a
+`GobEncoded` instead. Whatever a codec throws reaches you as a `GobDecodeError`
+(or, from `encode()`, a `GobEncodeError`), with the codec's error as its
+`cause`.
+
+## Re-encoding decoded structs
+
+A decoded struct's `GobObject` carries a schema built from the stream's type
+definitions, with each marshaler field described as `Marshaler(name, kind)`.
+So `encoder.encode(obj)` writes it back with no setup. A field that decoded to a
+`GobEncoded` is written verbatim. A field a codec decoded (a `Date`, say) needs
+the same codec on the encoder.

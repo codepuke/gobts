@@ -64,6 +64,15 @@ type EventDuration struct {
 	Timeout time.Duration
 }
 
+// Event mirrors the marshaler-field struct in generate_testdata.go.
+type Event struct {
+	At time.Time
+	ID uuid.UUID
+}
+
+// Key mirrors the map-key struct in generate_testdata.go.
+type Key struct{ A, B int }
+
 // Leaf, Inner, Outer, Deep and Bag mirror the nested-interface types in
 // generate_testdata.go.
 type Leaf struct{ X int }
@@ -378,6 +387,28 @@ func run(testName string, data []byte) {
 			return
 		}
 		writeOK(map[string]string{"ID": v.ID.String()})
+
+	// --- A map keyed by a struct, as a list of entries ---
+	case "map_struct_key":
+		v, err := decode[map[Key]string](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		entries := []map[string]interface{}{}
+		for k, val := range v {
+			entries = append(entries, map[string]interface{}{"key": k, "value": val})
+		}
+		writeOK(entries)
+
+	// --- Marshaler fields, decoded until EOF ---
+	case "event_stream":
+		v, err := decodeAll[Event](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		writeOK(v)
 
 	// --- time.Duration field ---
 	case "struct_duration":

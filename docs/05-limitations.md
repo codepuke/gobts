@@ -9,8 +9,9 @@ title: Limitations and Performance
 - **Integers are `bigint`.** Convert with `Number(x)` when you know a value is
   at or below `Number.MAX_SAFE_INTEGER`. Values outside
   `[-(2^63), 2^63 - 1]` raise `GobEncodeError` rather than truncating.
-- **`time.Time` loses offset and sub-millisecond precision.** Register a custom
-  codec for nanosecond or offset fidelity.
+- **`time.Time` loses offset and sub-millisecond precision** through
+  `TimeCodec`. Decode without it (the `GobEncoded` keeps every bit) or register
+  a custom codec for nanosecond or offset fidelity.
 - **Encoding `interface{}` requires type registration.** Decoding never does —
   the stream is self-describing.
 - **`SemanticType` converts on encode only.** The decoder returns the underlying

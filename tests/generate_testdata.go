@@ -56,6 +56,17 @@ type HasUUID struct {
 	ID uuid.UUID
 }
 
+// Event holds a GobEncoder (time.Time) and a BinaryMarshaler (uuid.UUID), to
+// test re-encoding decoded marshaler fields.
+type Event struct {
+	At time.Time
+	ID uuid.UUID
+}
+
+// Key is first met as a map key, so gob sends its struct type with an empty
+// name.
+type Key struct{ A, B int }
+
 // Leaf, Inner and Outer reproduce the nested-interface shape: an interface
 // whose concrete value holds another interface whose concrete type the stream
 // has not defined yet. encoding/gob then writes the inner type definition
@@ -422,6 +433,49 @@ func main() {
 	var topLeaf interface{} = Leaf{X: 5}
 	var topInner interface{} = Inner{J: Deep{M: Leaf{X: 6}}}
 	genStream(dir, "iface_top_level", []interface{}{&topLeaf, &topInner})
+
+	// Fixtures below are appended in the order they were added: gob numbers
+	// types process-wide, so a type first met earlier would renumber the type
+	// IDs of every later fixture.
+
+	// --- Marshaler fields: decode, re-encode, and Go reads the same values ---
+	// The first event's time is whole milliseconds in UTC, which a Date holds
+	// exactly; the second has nanoseconds and a zone offset, which only a
+	// GobEncoded keeps.
+	genStream(dir, "struct_event", []interface{}{
+		Event{At: goTime, ID: testUUID},
+		Event{
+			At: time.Date(2009, time.November, 10, 23, 0, 0, 123456789, time.FixedZone("", 5*3600+30*60)),
+			ID: uuid.MustParse("00112233-4455-6677-8899-aabbccddeeff"),
+		},
+	})
+
+	// --- time.Time edge cases: version 2, and times no Date can hold ---
+	// A zone offset that is not whole minutes (local mean time) makes
+	// MarshalBinary write version 2, 16 bytes. Years beyond ±275,000 fit Go's
+	// int64 seconds but not a JavaScript Date.
+	edgeTimes := []time.Time{
+		time.Date(1850, time.January, 1, 12, 0, 0, 0, time.FixedZone("LMT", -(4*3600 + 56*60 + 2))),
+		time.Date(300000, time.January, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(-300000, time.January, 1, 0, 0, 0, 0, time.UTC),
+	}
+	edgeSidecar := make([]M, len(edgeTimes))
+	for i, t := range edgeTimes {
+		_, offset := t.Zone()
+		edgeSidecar[i] = M{"unix": t.Unix(), "nsec": t.Nanosecond(), "offset_seconds": offset}
+	}
+	gen(dir, "time_edges",
+		func(e *gob.Encoder) {
+			for _, t := range edgeTimes {
+				must(e.Encode(t))
+			}
+		},
+		M{"type": "time_list", "values": edgeSidecar})
+
+	// A struct type first reached as a map key has no name on the wire.
+	gen(dir, "map_struct_key",
+		func(e *gob.Encoder) { must(e.Encode(map[Key]string{{A: 1, B: 2}: "x"})) },
+		M{"type": "map_struct_key", "entries": []M{{"key": M{"A": 1, "B": 2}, "value": "x"}}})
 
 	fmt.Println("Done generating test data.")
 }

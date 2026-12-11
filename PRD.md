@@ -321,12 +321,17 @@ Small and immutable. Not `frozen` at runtime (cost) but API-surface immutable.
  * metadata accessed via getters.
  */
 export class GobObject {
-  constructor(type: string, schema: Schema, fields: Record<string, unknown>);
+  constructor(type: string, fields: Record<string, unknown>, schema?: Schema | (() => Schema));
 
-  /** Go type name (e.g., "Point", "main.Container"). */
+  /** Go type name from the wire's type definition (e.g., "Point"; "" when Go sent none). */
   readonly type: string;
-  /** Full field schema — enables re-encoding without additional setup. */
-  readonly schema: Schema;
+  /**
+   * Full field schema — enables re-encoding without additional setup. For a
+   * decoded struct the decoder passes a function, and the schema is built from
+   * the wire type the first time it is read (marshaler fields become
+   * `Marshaler(name, kind)`), then cached per type ID.
+   */
+  get schema(): Schema | undefined;
   /** Plain object of field values. Readonly. */
   readonly fields: Readonly<Record<string, unknown>>;
 
@@ -350,13 +355,19 @@ export class GobObject {
  * Opaque bytes for a Go type that implements GobEncoder, BinaryMarshaler, or
  * TextMarshaler when no TS codec is registered for that type name.
  */
+export type MarshalerKind = 'gob' | 'binary' | 'text';
+
 export class GobEncoded {
-  constructor(typeName: string, data: Uint8Array);
-  /** Unqualified Go type name (e.g., "Time", "UUID"). */
+  constructor(typeName: string, data: Uint8Array, kind: MarshalerKind);
+  /** Unqualified Go type name (e.g., "Time", "UUID"); "" when Go sent none. */
   readonly typeName: string;
   readonly data: Uint8Array;
+  /** The marshaler kind the bytes came from, set by the decoder. */
+  readonly kind: MarshalerKind;
 }
 ```
+
+The encoder writes a `GobEncoded` verbatim, as its kind, bypassing codecs, at the top level and in fields, so every decoded marshaler value re-encodes to its own bytes. A codec that meets well-formed bytes its type cannot represent (a `time.Time` outside a `Date`'s range) returns `KEEP_ENCODED`, and the decoder returns a `GobEncoded` instead.
 
 ### Type Inference: `InferSchema<S>`
 
@@ -531,13 +542,16 @@ export class GobDecoder {
 ```ts
 export interface Codec<T> {
   /** Must match Go's marshaler kind: "gob", "binary", or "text". */
-  readonly kind: 'gob' | 'binary' | 'text';
+  readonly kind: MarshalerKind;
   encode(value: T): Uint8Array;
-  decode(bytes: Uint8Array): T;
+  /** Throws on bytes Go would reject; KEEP_ENCODED for well-formed bytes T cannot hold. */
+  decode(bytes: Uint8Array): T | typeof KEEP_ENCODED;
 }
 
 export type CodecMap = Record<string, Codec<unknown>>;
 ```
+
+Codecs are exact: `TimeCodec` accepts what Go's `Time.UnmarshalBinary` accepts (version 1 at 15 bytes, version 2 at 16) and `UuidCodec` exactly 16 bytes. The decoder wraps anything a codec throws in a `GobDecodeError` with the original as `cause` (always wrapped, so an `UnexpectedEndOfStreamError` from inside a codec cannot pass for a truncated stream); the encoder likewise wraps `encode` failures in `GobEncodeError`.
 
 ### Default codecs
 

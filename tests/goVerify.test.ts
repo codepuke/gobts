@@ -7,7 +7,9 @@ import {
   goVerifyAvailable, runGoVerify, loadTestdata,
   nestedEncoder, OuterSchema, leaf, inner, deep, bag,
 } from './fixtures.ts';
-import { GobObject } from '../src/types.ts';
+import { GobEncoded, GobObject } from '../src/types.ts';
+import { GobDecoder } from '../src/decoder.ts';
+import { DEFAULT_CODECS } from '../src/codecs/index.ts';
 
 const skip = !goVerifyAvailable();
 const maybeTest = skip ? test.skip : test;
@@ -168,6 +170,56 @@ describe('go_verify: codecs', () => {
     const bytes = enc.bytes();
     const result = await runGoVerify('scalar_uuid', bytes) as string;
     expect(result).toBe(uuid);
+  });
+});
+
+// Decode a Go stream, re-encode what was decoded, and Go reads the same
+// values back. Marshaler fields used to have no way back: decoded structs had
+// no schema, GobEncoded values could not be encoded, and the codecs were
+// lossy in ways that went unnoticed.
+describe('go_verify: re-encoding decoded values', () => {
+  const events = loadTestdata('struct_event');
+  const goValues = (events.expected as { values: unknown[] }).values;
+
+  maybeTest('Event{time.Time, uuid.UUID} without codecs: exactly the same values', async () => {
+    const enc = new GobEncoder();
+    for (const e of new GobDecoder(events.gobBytes)) enc.encode(e);
+    const result = await runGoVerify('event_stream', enc.bytes());
+    expect(result).toEqual(goValues);
+  });
+
+  maybeTest('Event{time.Time, uuid.UUID} with codecs: the same instants, in UTC, to the millisecond', async () => {
+    const enc = new GobEncoder({ codecs: DEFAULT_CODECS });
+    for (const e of new GobDecoder(events.gobBytes, { codecs: DEFAULT_CODECS })) enc.encode(e);
+    const result = await runGoVerify('event_stream', enc.bytes());
+    expect(result).toEqual([
+      goValues[0],
+      { At: '2009-11-10T17:30:00.123Z', ID: '00112233-4455-6677-8899-aabbccddeeff' },
+    ]);
+  });
+
+  maybeTest('a time.Time no Date can hold, kept as GobEncoded', async () => {
+    const { gobBytes, expected } = loadTestdata('time_edges');
+    const want = (expected as { values: Array<{ unix: number }> }).values;
+    const dec = new GobDecoder(gobBytes, { codecs: DEFAULT_CODECS });
+    dec.decode();
+    for (const w of want.slice(1)) {
+      const v = dec.decode();
+      expect(v).toBeInstanceOf(GobEncoded);
+      const enc = new GobEncoder({ codecs: DEFAULT_CODECS });
+      enc.encode(v);
+      const result = await runGoVerify('scalar_time', enc.bytes()) as { unix: number };
+      expect(result.unix).toBe(w.unix);
+    }
+  });
+
+  maybeTest('map[Key]string, whose struct key type has no name', async () => {
+    const m = new GobDecoder(loadTestdata('map_struct_key').gobBytes).decode<Map<GobObject, string>>();
+    const keySchema = [...m.keys()][0]!.schema!;
+    const enc = new GobEncoder();
+    enc.encode(m, { keyType: keySchema, elemType: GOB_STRING });
+    const result = await runGoVerify('map_struct_key', enc.bytes());
+    expect(result).toEqual([{ key: { A: 1, B: 2 }, value: 'x' }]);
   });
 });
 

@@ -231,6 +231,17 @@ describe('GobObject', () => {
     expect(obj.schema).toBe(s);
   });
 
+  test('a schema function is called once, when schema is first read', () => {
+    const s = new Schema('Point', { X: GOB_INT, Y: GOB_INT });
+    let calls = 0;
+    const obj = new GobObject('Point', { X: 1n, Y: 2n }, () => { calls++; return s; });
+    expect(calls).toBe(0);
+    expect(obj.schema).toBe(s);
+    expect(obj.schema).toBe(s);
+    expect(calls).toBe(1);
+    expect(obj.keys()).toEqual(['X', 'Y']);
+  });
+
   test('has(), keys(), values(), entries(), Symbol.iterator work', () => {
     const obj = new GobObject('P', { A: 'hello', B: 42n });
     expect(obj.has('A')).toBe(true);
@@ -248,11 +259,12 @@ describe('GobObject', () => {
 // ---------------------------------------------------------------------------
 
 describe('GobEncoded', () => {
-  test('stores typeName and data', () => {
+  test('stores typeName, data and kind', () => {
     const data = new Uint8Array([1, 2, 3]);
-    const ge = new GobEncoded('Time', data);
+    const ge = new GobEncoded('Time', data, 'gob');
     expect(ge.typeName).toBe('Time');
     expect([...ge.data]).toEqual([1, 2, 3]);
+    expect(ge.kind).toBe('gob');
   });
 });
 

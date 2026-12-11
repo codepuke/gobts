@@ -259,7 +259,7 @@ Decoded structs without a registered factory are returned as `GobObject` instanc
 const obj = decode(bytes) as GobObject;
 
 obj.type          // Go type name, e.g. "Point"
-obj.schema        // Schema inferred from wire type
+obj.schema        // Schema built from the wire type (on first read)
 obj.get('X')      // unknown
 obj.has('Y')      // boolean
 obj.keys()        // string[]
@@ -271,6 +271,8 @@ for (const [key, value] of obj) { ... }
 // Re-encode a GobObject without extra setup
 enc.encode(obj);
 ```
+
+The schema describes each marshaler field as `Marshaler(name, kind)`. A field that decoded to a `GobEncoded` re-encodes verbatim; one a codec decoded (a `Date`) needs the same codec on the encoder.
 
 `GobObject` does not support bracket-notation access (`obj['X']`) — that would require a `Proxy`, which has measurable performance cost.
 
@@ -350,6 +352,8 @@ const uuid = decode(bytes, { codecs: DEFAULT_CODECS }) as string;
 
 `Date` has millisecond precision; Go stores nanoseconds. Sub-millisecond values are **truncated** on both encode and decode. The timezone offset and IANA zone name are also lost — `Date` stores only UTC milliseconds. The encoded value always carries the UTC sentinel.
 
+`TimeCodec` accepts exactly what Go's `Time.UnmarshalBinary` accepts: version 1 at 15 bytes, and version 2 at 16 bytes (Go writes it when the zone offset has seconds, as local mean time does). Anything else is a `GobDecodeError`. A well-formed time a `Date` cannot hold (beyond about ±275,000 years from 1970) decodes to a `GobEncoded`, never an Invalid Date.
+
 For full nanosecond precision or offset preservation, register a custom codec:
 
 ```ts
@@ -388,6 +392,12 @@ const dec = new GobDecoder(bytes, { codecs: { MyType: MyCodec } });
 ```
 
 The `kind` must match how the Go type is registered in its package (`encoding.GobEncoder` → `'gob'`; `encoding.BinaryMarshaler` → `'binary'`; `encoding.TextMarshaler` → `'text'`). A mismatch produces bytes that Go rejects.
+
+`decode()` should throw on bytes the Go type's unmarshal method would reject, and return `KEEP_ENCODED` for well-formed bytes `MyType` cannot represent; the decoder then returns a `GobEncoded`. Anything a codec throws reaches the caller as `GobDecodeError` (from `decode`) or `GobEncodeError` (from `encode`), with the original error as `cause`.
+
+### GobEncoded
+
+A marshaler value with no codec decodes to a `GobEncoded`: `typeName` (unqualified, and empty when Go sent no name, as it does for a value reached through a pointer, a map or an array), the raw `data`, and the `kind` it came from. The encoder writes a `GobEncoded` verbatim, as that kind, without consulting any codec, at the top level or in a field.
 
 ---
 
@@ -538,7 +548,7 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&p)
 ## Limitations
 
 - **Integers default to `bigint`.** Convert with `Number(x)` when you know the value is safe (≤ `Number.MAX_SAFE_INTEGER`).
-- **`time.Time` loses offset and sub-millisecond precision.** Register a custom codec for nanosecond or offset fidelity.
+- **`time.Time` loses offset and sub-millisecond precision** through `TimeCodec`. Decode without it (the `GobEncoded` keeps every bit) or register a custom codec for nanosecond or offset fidelity.
 - **`interface{}` encoding requires type registration** (`encoder.register(goName, schema)`) with the fully-qualified Go name. Decoding is always self-describing and requires no registration; registering a decode-side factory is optional, and accepts either the qualified or the unqualified name.
 - **No async API in v1.** Use `decoder.feed()` inside a chunk loop for streaming over WebSockets or Node streams.
 - **Array length not preserved.** `[3]int` decodes to `bigint[]` of length 3; re-encode with `ArrayOf(GOB_INT, 3)` to restore wire fidelity.

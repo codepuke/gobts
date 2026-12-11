@@ -1,20 +1,20 @@
 export class GobError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = 'GobError';
   }
 }
 
 export class GobDecodeError extends GobError {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = 'GobDecodeError';
   }
 }
 
 export class GobEncodeError extends GobError {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = 'GobEncodeError';
   }
 }

@@ -1,21 +1,39 @@
 import type { Codec } from '../decoder.ts';
+import { GobDecodeError, GobEncodeError } from '../errors.ts';
+import { KEEP_ENCODED } from '../types.ts';
 
 // Seconds from January 1, year 1 to January 1, 1970 (Unix epoch).
 // Matches Go's time package: 1969 full years × 365.2425 days/year × 86400 s/day.
 const SECS_FROM_YEAR1_TO_UNIX_EPOCH = 62135596800n;
 
+// The largest distance from the Unix epoch a Date can hold, in milliseconds
+// (ECMAScript's time value range: 100,000,000 days either side).
+const MAX_DATE_MS = 8_640_000_000_000_000n;
+
 /**
  * Codec for Go's `time.Time`, which implements `encoding.GobEncoder`.
  *
- * Wire format (15 bytes):
- *   byte[0]:     version = 1
- *   bytes[1..8]: seconds since January 1, year 1, UTC (int64 big-endian)
- *   bytes[9..12]: nanoseconds within the second (int32 big-endian, range [0, 999999999])
- *   bytes[13..14]: timezone offset in minutes (int16 big-endian); -1 = UTC sentinel
+ * Decoding accepts exactly what Go's `Time.UnmarshalBinary` accepts:
+ *
+ *   byte[0]:       version, 1 or 2
+ *   bytes[1..8]:   seconds since January 1, year 1, UTC (int64 big-endian)
+ *   bytes[9..12]:  nanoseconds within the second (int32 big-endian)
+ *   bytes[13..14]: zone offset in minutes (int16 big-endian); -1 = UTC
+ *   byte[15]:      version 2 only: the offset's seconds (int8), for zones
+ *                  such as local mean time whose offset is not whole minutes
+ *
+ * Version 1 is exactly 15 bytes and version 2 exactly 16; any other length or
+ * version throws.
  *
  * Precision: JavaScript Date has millisecond resolution only. Sub-millisecond
- * nanoseconds (1–999_999 ns) are truncated on decode. Timezone offset is discarded —
- * the decoded Date is always in UTC.
+ * nanoseconds (1–999_999 ns) are truncated on decode. The zone offset is
+ * discarded: the decoded Date is the same instant, in UTC.
+ *
+ * A well-formed time that no Date can hold (more than about 275,000 years from
+ * 1970, or a nanosecond count outside 0–999,999,999, which Go accepts) decodes
+ * to `KEEP_ENCODED`, so the decoder returns it as a `GobEncoded`.
+ *
+ * Encoding writes version 1 with the UTC offset.
  *
  * IMPORTANT: `kind` must be 'gob' because time.Time implements encoding.GobEncoder,
  * NOT encoding.BinaryMarshaler. Using 'binary' produces bytes Go rejects.
@@ -23,33 +41,37 @@ const SECS_FROM_YEAR1_TO_UNIX_EPOCH = 62135596800n;
 export const TimeCodec: Codec<Date> = {
   kind: 'gob',
 
-  decode(data: Uint8Array): Date {
-    if (data.length < 15) {
-      throw new Error(`TimeCodec: expected 15 bytes, got ${data.length}`);
+  decode(data: Uint8Array): Date | typeof KEEP_ENCODED {
+    if (data.length === 0) {
+      throw new GobDecodeError('TimeCodec: no data');
     }
-    if (data[0] !== 1) {
-      throw new Error(`TimeCodec: unsupported version byte ${data[0]}`);
+    const version = data[0]!;
+    if (version !== 1 && version !== 2) {
+      throw new GobDecodeError(`TimeCodec: unsupported version ${version}`);
+    }
+    const want = version === 1 ? 15 : 16;
+    if (data.length !== want) {
+      throw new GobDecodeError(`TimeCodec: a version ${version} time is ${want} bytes, got ${data.length}`);
     }
 
     const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-
-    // int64 big-endian, split into high and low 32-bit halves.
-    const secHigh = BigInt(view.getInt32(1, false));
-    const secLow = BigInt(view.getUint32(5, false));
-    const secFromYear1 = (secHigh << 32n) | secLow;
-    const unixSec = secFromYear1 - SECS_FROM_YEAR1_TO_UNIX_EPOCH;
-
+    const secFromYear1 = view.getBigInt64(1, false);
     const nsec = view.getInt32(9, false);
-    const ms = unixSec * 1000n + BigInt(Math.floor(nsec / 1_000_000));
+    if (nsec < 0 || nsec > 999_999_999) return KEEP_ENCODED;
 
+    const ms = (secFromYear1 - SECS_FROM_YEAR1_TO_UNIX_EPOCH) * 1000n + BigInt(Math.floor(nsec / 1_000_000));
+    if (ms > MAX_DATE_MS || ms < -MAX_DATE_MS) return KEEP_ENCODED;
     return new Date(Number(ms));
   },
 
   encode(value: Date): Uint8Array {
+    const ms = value.getTime();
+    if (Number.isNaN(ms)) {
+      throw new GobEncodeError('TimeCodec: cannot encode an Invalid Date');
+    }
     const buf = new Uint8Array(15);
     const view = new DataView(buf.buffer);
 
-    const ms = value.getTime();
     const unixSec = BigInt(Math.floor(ms / 1000));
     const secFromYear1 = unixSec + SECS_FROM_YEAR1_TO_UNIX_EPOCH;
 
@@ -58,16 +80,8 @@ export const TimeCodec: Codec<Date> = {
     if (nsWithinSec < 0) nsWithinSec += 1_000_000_000;
 
     buf[0] = 1; // version
-
-    // int64 big-endian
-    const secHigh = Number(secFromYear1 >> 32n);
-    const secLow = Number(secFromYear1 & 0xFFFFFFFFn);
-    view.setInt32(1, secHigh, false);
-    view.setUint32(5, secLow, false);
-
-    // int32 big-endian nanoseconds
+    view.setBigInt64(1, secFromYear1, false);
     view.setInt32(9, nsWithinSec, false);
-
     // int16 big-endian offset minutes: -1 = UTC (JS Date has no timezone info)
     view.setInt16(13, -1, false);
 

@@ -56,6 +56,7 @@ test('custom-marshaler: teach gobts a marshaler type of your own', () => {
       return out;
     },
     decode(bytes) {
+      if (bytes.length !== 8) throw new Error(`Celsius is 8 bytes, got ${bytes.length}`);
       const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       return view.getFloat64(0, false);
     },

@@ -1,10 +1,33 @@
 import { test, expect, describe } from 'bun:test';
 import { GobDecoder } from '../src/decoder.ts';
-import { GobEncoder, Schema } from '../src/encoder.ts';
+import { GobEncoder } from '../src/encoder.ts';
 import { TimeCodec } from '../src/codecs/time.ts';
 import { UuidCodec } from '../src/codecs/uuid.ts';
 import { DEFAULT_CODECS } from '../src/codecs/index.ts';
+import { GobEncoded, KEEP_ENCODED } from '../src/types.ts';
+import { GobDecodeError } from '../src/errors.ts';
 import { loadTestdata } from './fixtures.ts';
+
+/** TimeCodec.decode for bytes a Date can hold. */
+function decodeTime(bytes: Uint8Array): Date {
+  const d = TimeCodec.decode(bytes);
+  if (!(d instanceof Date)) throw new Error('expected a Date');
+  return d;
+}
+
+/** A time.Time binary encoding: version, seconds since year 1, nanoseconds, offset minutes (and seconds for v2). */
+function timeBytes(version: number, secFromYear1: bigint, nsec: number, offsetMin: number, offsetSec = 0): Uint8Array {
+  const out = new Uint8Array(version === 2 ? 16 : 15);
+  const view = new DataView(out.buffer);
+  out[0] = version;
+  view.setBigInt64(1, secFromYear1, false);
+  view.setInt32(9, nsec, false);
+  view.setInt16(13, offsetMin, false);
+  if (version === 2) view.setInt8(15, offsetSec);
+  return out;
+}
+
+const UNIX_EPOCH_FROM_YEAR1 = 62135596800n;
 
 // ---------------------------------------------------------------------------
 // TimeCodec
@@ -34,21 +57,21 @@ describe('TimeCodec', () => {
   test('encode zero Date round-trips', () => {
     const d = new Date(0); // Unix epoch
     const bytes = TimeCodec.encode(d);
-    const back = TimeCodec.decode(bytes);
+    const back = decodeTime(bytes);
     expect(back.getTime()).toBe(0);
   });
 
   test('encode positive timestamp round-trips', () => {
     const d = new Date(1257894000 * 1000); // 2009-11-11T01:00:00Z
     const bytes = TimeCodec.encode(d);
-    const back = TimeCodec.decode(bytes);
+    const back = decodeTime(bytes);
     expect(back.getTime()).toBe(d.getTime());
   });
 
   test('encode negative timestamp (pre-epoch) round-trips', () => {
     const d = new Date(-1000 * 1000); // 1000 seconds before epoch
     const bytes = TimeCodec.encode(d);
-    const back = TimeCodec.decode(bytes);
+    const back = decodeTime(bytes);
     expect(back.getTime()).toBe(d.getTime());
   });
 
@@ -61,7 +84,7 @@ describe('TimeCodec', () => {
   test('millisecond precision is preserved', () => {
     const d = new Date(1257894000123); // 123 ms
     const bytes = TimeCodec.encode(d);
-    const back = TimeCodec.decode(bytes);
+    const back = decodeTime(bytes);
     expect(back.getTime()).toBe(1257894000123);
   });
 
@@ -75,26 +98,113 @@ describe('TimeCodec', () => {
     view.setUint32(5, Number(secFromYear1 & 0xFFFFFFFFn), false);
     view.setInt32(9, 999_999, false); // 0.000999999 seconds → truncated to 0 ms
     view.setInt16(13, -1, false); // UTC
-    const result = TimeCodec.decode(payload);
+    const result = decodeTime(payload);
     expect(result.getTime()).toBe(1000 * 1000); // 1000 seconds in ms, no extra ms
   });
 
-  test('decode throws when data is shorter than 15 bytes', () => {
-    expect(() => TimeCodec.decode(new Uint8Array(14))).toThrow();
+  test('end-to-end: GobEncoder + GobDecoder with TimeCodec', () => {
+    const d = new Date(1257894000123);
+    const enc = new GobEncoder({ codecs: { Time: TimeCodec } });
+    enc.encode(d, { marshalerType: 'Time', marshalerKind: 'gob' });
+    const dec = new GobDecoder(enc.bytes(), { codecs: { Time: TimeCodec } });
+    expect(dec.decode<Date>().getTime()).toBe(1257894000123);
+  });
+});
+
+// Go's Time.UnmarshalBinary takes version 1 at exactly 15 bytes and version 2
+// (an offset with seconds, as local mean time has) at exactly 16. The codec
+// used to take any version-1 prefix of 15 bytes or more, and reject version 2.
+describe('TimeCodec accepts exactly what Go accepts', () => {
+  const sec = UNIX_EPOCH_FROM_YEAR1 + 1257894000n;
+
+  test('version 2 (offset with seconds) decodes to the same instant', () => {
+    const d = decodeTime(timeBytes(2, sec, 5_000_000, -297, -2));
+    expect(d.getTime()).toBe(1257894000005);
   });
 
-  test('end-to-end: GobEncoder + GobDecoder with TimeCodec', () => {
-    const d = new Date(1257894000000);
-    const enc = new GobEncoder({ codecs: { Time: TimeCodec } });
-    enc.encode(d, { schema: new Schema('TimeWrapper', {}) });
-    // Actually, Time is encoded as a marshaler — use the dedicated marshaler API.
-    // For a top-level time.Time, we need to use the marshaler field type.
-    // The encode path for marshaler types requires a MarshalerField.
-    // Simplest: test via decoder round-trip using the fixture bytes.
-    const { gobBytes } = loadTestdata('scalar_time');
-    const dec = new GobDecoder(gobBytes, { codecs: { Time: TimeCodec } });
-    const result = dec.decode<Date>();
-    expect(result.getTime()).toBe(1257894000 * 1000);
+  test('version 2 from Go: local mean time, 1850', () => {
+    const { gobBytes, expected } = loadTestdata('time_edges');
+    const want = (expected as { values: Array<{ unix: number; offset_seconds: number }> }).values[0]!;
+    expect(want.offset_seconds % 60).not.toBe(0);
+    const dec = new GobDecoder(gobBytes);
+    const raw = dec.decode<GobEncoded>();
+    expect(raw.data.length).toBe(16);
+    expect(raw.data[0]).toBe(2);
+    expect(new GobDecoder(gobBytes, { codecs: DEFAULT_CODECS }).decode<Date>().getTime()).toBe(want.unix * 1000);
+  });
+
+  const malformed: Array<[string, Uint8Array]> = [
+    ['no data', new Uint8Array(0)],
+    ['version 0', (() => { const b = timeBytes(1, sec, 0, -1); b[0] = 0; return b; })()],
+    ['version 3', (() => { const b = timeBytes(2, sec, 0, -1); b[0] = 3; return b; })()],
+    ['version 1, 14 bytes', timeBytes(1, sec, 0, -1).subarray(0, 14)],
+    ['version 1, 16 bytes', (() => { const b = new Uint8Array(16); b.set(timeBytes(1, sec, 0, -1)); return b; })()],
+    ['version 2, 15 bytes', timeBytes(2, sec, 0, -1).subarray(0, 15)],
+    ['version 2, 17 bytes', (() => { const b = new Uint8Array(17); b.set(timeBytes(2, sec, 0, -1)); return b; })()],
+  ];
+  for (const [name, bytes] of malformed) {
+    test(`rejects ${name}`, () => {
+      expect(() => TimeCodec.decode(bytes)).toThrow(GobDecodeError);
+    });
+  }
+
+  test('a malformed time in a stream is a GobDecodeError with the codec error as cause', () => {
+    const enc = new GobEncoder();
+    enc.encode(new GobEncoded('Time', timeBytes(1, sec, 0, -1).subarray(0, 14), 'gob'));
+    const dec = new GobDecoder(enc.bytes(), { codecs: DEFAULT_CODECS });
+    let err: unknown;
+    try { dec.decode(); } catch (e) { err = e; }
+    expect(err).toBeInstanceOf(GobDecodeError);
+    expect((err as Error).message).toContain('15 bytes, got 14');
+    expect((err as Error).cause).toBeInstanceOf(GobDecodeError);
+  });
+});
+
+// A JavaScript Date spans about ±275,000 years from 1970; Go's time.Time spans
+// far more. The codec used to return an Invalid Date for those silently.
+describe('TimeCodec: times a Date cannot hold stay GobEncoded', () => {
+  test('years ±300000 from Go decode to GobEncoded and re-encode to the same bytes', () => {
+    const { gobBytes } = loadTestdata('time_edges');
+    const raw = new GobDecoder(gobBytes);
+    const withCodecs = new GobDecoder(gobBytes, { codecs: DEFAULT_CODECS });
+    raw.decode();
+    withCodecs.decode();
+    for (let i = 0; i < 2; i++) {
+      const want = raw.decode<GobEncoded>();
+      const got = withCodecs.decode();
+      expect(got).toBeInstanceOf(GobEncoded);
+      const ge = got as GobEncoded;
+      expect(ge.typeName).toBe('Time');
+      expect(ge.kind).toBe('gob');
+      expect(ge.data).toEqual(want.data);
+
+      const enc = new GobEncoder({ codecs: DEFAULT_CODECS });
+      enc.encode(ge);
+      expect(new GobDecoder(enc.bytes()).decode<GobEncoded>().data).toEqual(want.data);
+    }
+  });
+
+  test('the edges of the Date range', () => {
+    const maxMs = 8_640_000_000_000_000n;
+    const atMax = UNIX_EPOCH_FROM_YEAR1 + maxMs / 1000n;
+    expect(decodeTime(timeBytes(1, atMax, 0, -1)).getTime()).toBe(8.64e15);
+    expect(TimeCodec.decode(timeBytes(1, atMax, 1_000_000, -1))).toBe(KEEP_ENCODED);
+    const atMin = UNIX_EPOCH_FROM_YEAR1 - maxMs / 1000n;
+    expect(decodeTime(timeBytes(1, atMin, 0, -1)).getTime()).toBe(-8.64e15);
+    expect(TimeCodec.decode(timeBytes(1, atMin - 1n, 999_000_000, -1))).toBe(KEEP_ENCODED);
+  });
+
+  test('a nanosecond count Go accepts but no time has stays GobEncoded', () => {
+    expect(TimeCodec.decode(timeBytes(1, UNIX_EPOCH_FROM_YEAR1, -1, -1))).toBe(KEEP_ENCODED);
+    expect(TimeCodec.decode(timeBytes(1, UNIX_EPOCH_FROM_YEAR1, 1_000_000_000, -1))).toBe(KEEP_ENCODED);
+  });
+
+  test('encoding an Invalid Date is a GobEncodeError', () => {
+    const enc = new GobEncoder({ codecs: DEFAULT_CODECS });
+    let err: unknown;
+    try { enc.encode(new Date(NaN), { marshalerType: 'Time' }); } catch (e) { err = e; }
+    expect((err as Error).name).toBe('GobEncodeError');
+    expect((err as Error).message).toContain('Invalid Date');
   });
 });
 
@@ -165,7 +275,8 @@ describe('UuidCodec', () => {
   });
 
   test('decode wrong byte count throws', () => {
-    expect(() => UuidCodec.decode(new Uint8Array(15))).toThrow();
+    expect(() => UuidCodec.decode(new Uint8Array(15))).toThrow(GobDecodeError);
+    expect(() => UuidCodec.decode(new Uint8Array(17))).toThrow(GobDecodeError);
   });
 
   test('encode throws for invalid UUID string (wrong length)', () => {

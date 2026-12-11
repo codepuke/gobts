@@ -1,6 +1,11 @@
 import { GobReader } from './codec.ts';
 import { EndOfStreamError, GobDecodeError, UnexpectedEndOfStreamError } from './errors.ts';
-import { Complex, GobEncoded, GobObject } from './types.ts';
+import {
+  Complex, GobEncoded, GobObject, KEEP_ENCODED, Schema,
+  GOB_BOOL, GOB_INT, GOB_UINT, GOB_FLOAT, GOB_BYTES, GOB_STRING, GOB_COMPLEX, GOB_INTERFACE,
+  ArrayOf, Marshaler, MapOf, SliceOf,
+  type FieldMap, type GobFieldType, type MarshalerKind, type StructField,
+} from './types.ts';
 import {
   BOOL, INT, UINT, FLOAT, BYTES, STRING, COMPLEX, INTERFACE,
   WIRE_TYPE, ARRAY_TYPE, COMMON_TYPE, SLICE_TYPE, STRUCT_TYPE,
@@ -13,10 +18,18 @@ import {
 // Codec interface (used by decoder; mirrors what Phase 6 will fully define)
 // ---------------------------------------------------------------------------
 
+/**
+ * Converts a marshaler type's bytes to and from a TypeScript value. `decode`
+ * throws on bytes the Go type would reject, and returns `KEEP_ENCODED` for
+ * well-formed bytes that `T` cannot represent, which then decode to a
+ * `GobEncoded`. The decoder reports either failure as `GobDecodeError`, and
+ * the encoder reports a failing `encode` as `GobEncodeError`, with the
+ * codec's error as the `cause`.
+ */
 export interface Codec<T> {
-  readonly kind: 'gob' | 'binary' | 'text';
+  readonly kind: MarshalerKind;
   encode(value: T): Uint8Array;
-  decode(bytes: Uint8Array): T;
+  decode(bytes: Uint8Array): T | typeof KEEP_ENCODED;
 }
 
 export type CodecMap = Record<string, Codec<unknown>>;
@@ -107,6 +120,8 @@ export class GobDecoder {
   // their definitions.
   private _defined: number[];
   private readonly _typeRegistry: Map<number, WireType | null>;
+  // Schemas of the decoded struct types, built only when GobObject.schema is read.
+  private readonly _schemas: WireSchemas;
   private readonly _codecRegistry: Map<string, Codec<unknown>>;
   private readonly _factory: Map<string, (fields: Record<string, unknown>) => unknown>;
 
@@ -130,6 +145,7 @@ export class GobDecoder {
     for (const id of BOOTSTRAP_IDS) {
       this._typeRegistry.set(id, null);
     }
+    this._schemas = new WireSchemas(this._typeRegistry);
 
     this._codecRegistry = new Map();
     if (options?.codecs) {
@@ -354,7 +370,7 @@ export class GobDecoder {
       throw new GobDecodeError(`value of undefined type ID ${typeId}`);
     }
     if (wt?.struct !== undefined) {
-      return this._decodeStruct(wt.struct, qualifiedName);
+      return this._decodeStruct(typeId, wt.struct, qualifiedName);
     }
     const delta = this._msg.readUInt();
     if (delta !== 0n) {
@@ -399,7 +415,7 @@ export class GobDecoder {
         throw new GobDecodeError(`bootstrap type ID ${typeId} not valid as a value type`);
       }
       if (wt.struct !== undefined) {
-        v = this._decodeStruct(wt.struct);
+        v = this._decodeStruct(typeId, wt.struct);
       } else if (wt.slice !== undefined) {
         v = this._decodeList(wt.slice.elem, -1);
       } else if (wt.array !== undefined) {
@@ -407,7 +423,7 @@ export class GobDecoder {
       } else if (wt.map !== undefined) {
         v = this._decodeMap(wt.map.key, wt.map.elem);
       } else if (wt.gobEncoder !== undefined || wt.binaryMarshaler !== undefined || wt.textMarshaler !== undefined) {
-        v = this._applyCodec(this._marshalerName(wt), r.readBytes());
+        v = this._applyCodec(wt, r.readBytes());
       } else {
         throw new GobDecodeError(`type ID ${typeId}: unsupported wire type variant`);
       }
@@ -432,6 +448,7 @@ export class GobDecoder {
    * ports use, so it stays as the fallback.
    */
   private _decodeStruct(
+    typeId: number,
     structT: StructWireType,
     qualifiedName?: string,
   ): GobObject | unknown {
@@ -469,7 +486,7 @@ export class GobDecoder {
     }
     // GobObject.type stays the unqualified wire name, matching the sister ports
     // and the testdata sidecars.
-    return new GobObject(typeName, fields);
+    return new GobObject(typeName, fields, this._schemas.thunk(typeId));
   }
 
   // ---------------------------------------------------------------------------
@@ -567,20 +584,147 @@ export class GobDecoder {
     return null;
   }
 
-  private _marshalerName(wt: WireType): string {
-    if (wt.gobEncoder) return wt.gobEncoder.common.name;
-    if (wt.binaryMarshaler) return wt.binaryMarshaler.common.name;
-    if (wt.textMarshaler) return wt.textMarshaler.common.name;
-    return '';
+  /**
+   * Decode a marshaler value's bytes with the codec registered for its type
+   * name, or keep them as a `GobEncoded` when there is none or the codec
+   * cannot represent the value.
+   */
+  private _applyCodec(wt: WireType, data: Uint8Array): unknown {
+    const [typeName, kind] = marshalerOf(wt)!;
+    const codec = this._codecRegistry.get(typeName);
+    if (codec === undefined) {
+      return new GobEncoded(typeName, data, kind);
+    }
+    let v: unknown;
+    try {
+      v = codec.decode(data);
+    } catch (e) {
+      // Always wrapped, even a GobDecodeError: an UnexpectedEndOfStreamError
+      // from inside a codec must not pass for the end of this stream.
+      throw new GobDecodeError(`decoding a ${typeName || 'unnamed'} marshaler value: ${errorMessage(e)}`, { cause: e });
+    }
+    return v === KEEP_ENCODED ? new GobEncoded(typeName, data, kind) : v;
+  }
+}
+
+/** The Go type name and marshaler kind of a marshaler wire type, or undefined for any other. */
+function marshalerOf(wt: WireType): [string, MarshalerKind] | undefined {
+  if (wt.gobEncoder) return [wt.gobEncoder.common.name, 'gob'];
+  if (wt.binaryMarshaler) return [wt.binaryMarshaler.common.name, 'binary'];
+  if (wt.textMarshaler) return [wt.textMarshaler.common.name, 'text'];
+  return undefined;
+}
+
+function errorMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+// ---------------------------------------------------------------------------
+// Schemas of decoded struct types
+// ---------------------------------------------------------------------------
+
+const PRIMITIVE_FIELDS: ReadonlyMap<number, GobFieldType> = new Map<number, GobFieldType>([
+  [BOOL, GOB_BOOL], [INT, GOB_INT], [UINT, GOB_UINT], [FLOAT, GOB_FLOAT],
+  [BYTES, GOB_BYTES], [STRING, GOB_STRING], [COMPLEX, GOB_COMPLEX], [INTERFACE, GOB_INTERFACE],
+]);
+
+/**
+ * Builds the `Schema` a decoded struct type's wire definition describes, so a
+ * decoded `GobObject` can be re-encoded as it is. A schema is built the first
+ * time a `GobObject`'s `schema` is read, and cached per type ID. This holds
+ * the decoder's type registry but not the decoder, so a decoded object does
+ * not keep the stream's buffer alive.
+ */
+class WireSchemas {
+  private readonly _types: ReadonlyMap<number, WireType | null>;
+  private readonly _schemas = new Map<number, Schema>();
+  private readonly _thunks = new Map<number, () => Schema>();
+  // Struct types whose schemas are being built, and composite types being
+  // described: a reference back to one of them is a cycle.
+  private readonly _building = new Set<number>();
+
+  constructor(types: ReadonlyMap<number, WireType | null>) {
+    this._types = types;
   }
 
-  private _applyCodec(typeName: string, data: Uint8Array): unknown {
-    const codec = this._codecRegistry.get(typeName);
-    if (codec !== undefined) {
-      return codec.decode(data);
+  /** A function returning the schema of struct type `id`, shared by all its values. */
+  thunk(id: number): () => Schema {
+    let t = this._thunks.get(id);
+    if (t === undefined) {
+      t = () => this.schemaFor(id);
+      this._thunks.set(id, t);
     }
-    return new GobEncoded(typeName, data);
+    return t;
   }
+
+  schemaFor(id: number): Schema {
+    try {
+      return this._schema(id);
+    } catch (e) {
+      if (isStackOverflow(e)) {
+        throw new GobDecodeError(`the definition of type ID ${id} nests too deeply to describe as a Schema`);
+      }
+      throw e;
+    } finally {
+      this._building.clear();
+    }
+  }
+
+  private _schema(id: number): Schema {
+    const cached = this._schemas.get(id);
+    if (cached !== undefined) return cached;
+    const st = this._types.get(id)?.struct;
+    if (st === undefined) {
+      throw new GobDecodeError(`type ID ${id} is not a struct type`);
+    }
+    this._building.add(id);
+    const fields: FieldMap = {};
+    for (const f of st.fields) {
+      Object.defineProperty(fields, f.name, {
+        value: this._field(f.id), writable: true, enumerable: true, configurable: true,
+      });
+    }
+    const schema = new Schema(st.common.name, fields);
+    this._schemas.set(id, schema);
+    this._building.delete(id);
+    return schema;
+  }
+
+  private _field(id: number): GobFieldType {
+    const primitive = PRIMITIVE_FIELDS.get(id);
+    if (primitive !== undefined) return primitive;
+    const wt = this._types.get(id);
+    if (wt === undefined || wt === null) {
+      throw new GobDecodeError(`type ID ${id} is not a value type`);
+    }
+    if (wt.struct !== undefined) {
+      if (!this._building.has(id)) return this._schema(id);
+      // A struct that refers to itself, directly or through other types: the
+      // field reads the schema once it is built.
+      return lazyStruct(() => this._schema(id));
+    }
+    const marshaler = marshalerOf(wt);
+    if (marshaler !== undefined) return Marshaler(marshaler[0], marshaler[1]);
+    if (this._building.has(id)) {
+      throw new GobDecodeError(`type ID ${id} contains itself through slices, arrays or maps, which a Schema cannot describe`);
+    }
+    this._building.add(id);
+    let ft: GobFieldType;
+    if (wt.slice !== undefined) ft = SliceOf(this._field(wt.slice.elem));
+    else if (wt.array !== undefined) ft = ArrayOf(this._field(wt.array.elem), wt.array.len);
+    else if (wt.map !== undefined) ft = MapOf(this._field(wt.map.key), this._field(wt.map.elem));
+    else throw new GobDecodeError(`type ID ${id}: unsupported wire type variant`);
+    this._building.delete(id);
+    return ft;
+  }
+}
+
+/** A struct field type whose schema is looked up when first used. */
+function lazyStruct(get: () => Schema): StructField {
+  return {
+    kind: 'struct',
+    get schema() { return get(); },
+  };
 }
 
 /**

@@ -21,7 +21,11 @@ function stripMeta(v: unknown): unknown {
 }
 
 // Fixtures that produce GobEncoded (codec-dependent) — tested separately.
-const GOB_ENCODED_FIXTURES = new Set(['scalar_time', 'scalar_uuid', 'struct_with_uuid']);
+// Fixtures that hold marshaler values (codec-dependent) or have their own
+// sidecar shape: tested in codecs.test.ts and marshalers.test.ts.
+const GOB_ENCODED_FIXTURES = new Set([
+  'scalar_time', 'scalar_uuid', 'struct_with_uuid', 'struct_event', 'time_edges', 'map_struct_key',
+]);
 
 // ---------------------------------------------------------------------------
 // Parametric: decode every .gob fixture and compare to its .json sidecar
@@ -110,7 +114,8 @@ describe('decode GobEncoded fixtures', () => {
     expect(result).toBeInstanceOf(GobEncoded);
     const ge = result as GobEncoded;
     expect(ge.typeName).toBe('Time');
-    expect(ge.data.length).toBeGreaterThan(0);
+    expect(ge.kind).toBe('gob');
+    expect(ge.data.length).toBe(15);
   });
 
   test('scalar_uuid decodes to GobEncoded("UUID", ...)', () => {
@@ -120,6 +125,7 @@ describe('decode GobEncoded fixtures', () => {
     expect(result).toBeInstanceOf(GobEncoded);
     const ge = result as GobEncoded;
     expect(ge.typeName).toBe('UUID');
+    expect(ge.kind).toBe('binary');
     expect(ge.data.length).toBe(16);
   });
 

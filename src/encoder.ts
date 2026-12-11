@@ -1,6 +1,6 @@
 import { GobWriter } from './codec.ts';
 import { GobEncodeError } from './errors.ts';
-import { Complex, GobObject, Schema, type GobFieldType } from './types.ts';
+import { Complex, GobEncoded, GobObject, Schema, type GobFieldType, type MarshalerKind } from './types.ts';
 import type { Codec, CodecMap } from './decoder.ts';
 import {
   BOOL, INT, UINT, FLOAT, BYTES, STRING, COMPLEX, INTERFACE,
@@ -23,8 +23,8 @@ export interface EncodeOptions {
   codecs?: CodecMap;
   /** For top-level marshaler types (e.g., time.Time, uuid.UUID). Unqualified Go type name. */
   marshalerType?: string;
-  /** Marshaler kind: 'gob' | 'binary' | 'text'. Required when marshalerType is set. */
-  marshalerKind?: 'gob' | 'binary' | 'text';
+  /** Marshaler kind: 'gob' | 'binary' | 'text'. Defaults to 'gob', or to a `GobEncoded` value's own kind. */
+  marshalerKind?: MarshalerKind;
 }
 
 // ---------------------------------------------------------------------------
@@ -34,8 +34,11 @@ export interface EncodeOptions {
 export class GobEncoder {
   private readonly _outer: GobWriter;
   private readonly _codecRegistry: Map<string, Codec<unknown>>;
-  // Schema name → assigned type ID.
+  // Schema key (see _schemaKey) → assigned type ID.
   private readonly _schemaRegistry: Map<string, number>;
+  // Keys for schemas with an empty name, which Go sends for a struct type
+  // first reached as a map key or element: one per Schema object.
+  private readonly _unnamed: WeakMap<Schema, string>;
   // Collection / marshaler signature → assigned type ID.
   private readonly _collectionRegistry: Map<string, number>;
   // goName → schema, for interface concrete types.
@@ -53,11 +56,13 @@ export class GobEncoder {
   private _sentNow: number[];
 
   private _nextId: number;
+  private _nextUnnamed = 0;
 
   constructor(options?: EncodeOptions) {
     this._outer = new GobWriter();
     this._codecRegistry = new Map();
     this._schemaRegistry = new Map();
+    this._unnamed = new WeakMap();
     this._collectionRegistry = new Map();
     this._interfaceRegistry = new Map();
     this._sent = new Set();
@@ -101,9 +106,12 @@ export class GobEncoder {
       return;
     }
 
-    if (options?.marshalerType !== undefined) {
-      const typeName = options.marshalerType;
-      const marshalerKind = options.marshalerKind ?? 'gob';
+    if (options?.marshalerType !== undefined || value instanceof GobEncoded) {
+      // A GobEncoded is written verbatim, as the type and kind it came with
+      // unless the options say otherwise.
+      const raw = value instanceof GobEncoded ? value : undefined;
+      const typeName = options?.marshalerType ?? raw!.typeName;
+      const marshalerKind = options?.marshalerKind ?? raw?.kind ?? 'gob';
       this._encodeMarshalerTopLevel(value, typeName, marshalerKind);
       return;
     }
@@ -255,15 +263,11 @@ export class GobEncoder {
   // Struct encoding
   // ---------------------------------------------------------------------------
 
-  private _encodeMarshalerTopLevel(value: unknown, typeName: string, marshalerKind: 'gob' | 'binary' | 'text'): void {
+  private _encodeMarshalerTopLevel(value: unknown, typeName: string, marshalerKind: MarshalerKind): void {
     const ft: GobFieldType = { kind: 'marshaler', typeName, marshalerKind };
     this._sendTopLevelType(ft);
     const typeId = this._typeIdOf(ft);
-    const codec = this._codecRegistry.get(typeName);
-    if (codec === undefined) {
-      throw new GobEncodeError(`no codec registered for marshaler type "${typeName}"`);
-    }
-    const data = codec.encode(value);
+    const data = this._marshal(value, typeName);
     const payload = new GobWriter();
     payload.writeInt(BigInt(typeId));
     payload.writeUInt(0n); // singleton wrapper
@@ -290,11 +294,13 @@ export class GobEncoder {
     this._flush(this._writer(), payload);
   }
 
-  private _writeStructPayload(out: GobWriter, value: Record<string, unknown>, schema: Schema): void {
+  private _writeStructPayload(out: GobWriter, value: Record<string, unknown> | GobObject, schema: Schema): void {
+    // A decoded struct nested in another arrives as a GobObject.
+    const fields = value instanceof GobObject ? value.fields : value;
     let prevField = -1;
     for (let i = 0; i < schema.fields.length; i++) {
       const [fieldName, fieldType] = schema.fields[i]!;
-      const fieldValue = value[fieldName];
+      const fieldValue = fields[fieldName];
       if (this._isZero(fieldValue, fieldType)) continue;
 
       const delta = i - prevField;
@@ -354,17 +360,33 @@ export class GobEncoder {
     }
 
     if (ft.kind === 'marshaler') {
-      const codec = this._codecRegistry.get(ft.typeName);
-      if (codec === undefined) {
-        throw new GobEncodeError(`no codec registered for marshaler type "${ft.typeName}"`);
-      }
-      const data = codec.encode(value);
+      const data = this._marshal(value, ft.typeName);
       out.writeUInt(BigInt(data.length));
       out.writeRaw(data);
       return;
     }
 
     throw new GobEncodeError(`writeFieldValue: unsupported field type kind "${(ft as {kind:string}).kind}"`);
+  }
+
+  /**
+   * A marshaler value's bytes: a `GobEncoded`'s own, verbatim, or else what
+   * the codec registered for the type makes of the value.
+   */
+  private _marshal(value: unknown, typeName: string): Uint8Array {
+    if (value instanceof GobEncoded) return value.data;
+    const codec = this._codecRegistry.get(typeName);
+    if (codec === undefined) {
+      throw new GobEncodeError(`no codec registered for marshaler type "${typeName}"`);
+    }
+    try {
+      return codec.encode(value);
+    } catch (e) {
+      throw new GobEncodeError(
+        `encoding a ${typeName || 'unnamed'} marshaler value: ${e instanceof Error ? e.message : String(e)}`,
+        { cause: e },
+      );
+    }
   }
 
   private _writePrimitiveField(out: GobWriter, value: unknown, typeId: number): void {
@@ -521,11 +543,28 @@ export class GobEncoder {
     throw new GobEncodeError(`_typeIdOf: unsupported field type kind "${(f as {kind:string}).kind}"`);
   }
 
+  /**
+   * A struct type is identified by its schema's name, so separately built
+   * schemas of one Go type share a type ID. Unnamed schemas are told apart
+   * by identity: their name says nothing.
+   */
+  private _schemaKey(schema: Schema): string {
+    if (schema.name !== '') return schema.name;
+    let key = this._unnamed.get(schema);
+    if (key === undefined) {
+      // Starts with a character no Go type name can.
+      key = `#${this._nextUnnamed++}`;
+      this._unnamed.set(schema, key);
+    }
+    return key;
+  }
+
   private _structTypeId(schema: Schema): number {
-    const existing = this._schemaRegistry.get(schema.name);
+    const key = this._schemaKey(schema);
+    const existing = this._schemaRegistry.get(key);
     if (existing !== undefined) return existing;
     const typeId = this._nextId++;
-    this._schemaRegistry.set(schema.name, typeId);
+    this._schemaRegistry.set(key, typeId);
     for (const [, fieldType] of schema.fields) this._typeIdOf(fieldType);
     return typeId;
   }
@@ -541,7 +580,7 @@ export class GobEncoder {
   }
 
   /** Marshalers: GobEncoder, BinaryMarshaler, TextMarshaler. */
-  private _marshalerTypeId(typeName: string, marshalerKind: 'gob' | 'binary' | 'text'): number {
+  private _marshalerTypeId(typeName: string, marshalerKind: MarshalerKind): number {
     const key = `marshaler:${marshalerKind}:${typeName}`;
     const existing = this._collectionRegistry.get(key);
     if (existing !== undefined) return existing;
@@ -601,12 +640,7 @@ export class GobEncoder {
       out.writeUInt(delta);
       // MarshalerWireType: delta=1 → CommonType
       out.writeUInt(1n);
-      // CommonType: Name (non-empty for marshalers)
-      out.writeUInt(1n); // delta=1 → Name
-      out.writeString(ft.typeName);
-      out.writeUInt(1n); // delta=1 → Id
-      out.writeInt(BigInt(typeId));
-      out.writeUInt(0n); // end CommonType
+      this._writeCommonType(out, ft.typeName, typeId);
       out.writeUInt(0n); // end MarshalerWireType
       out.writeUInt(0n); // end WireType
     } else {
@@ -622,15 +656,7 @@ export class GobEncoder {
     // StructWireType:
     // delta=1 → CommonType (field 0)
     out.writeUInt(1n);
-    // CommonType:
-    //   delta=1 → Name
-    out.writeUInt(1n);
-    out.writeString(schema.name);
-    //   delta=1 → Id
-    out.writeUInt(1n);
-    out.writeInt(BigInt(typeId));
-    //   delta=0 → end CommonType
-    out.writeUInt(0n);
+    this._writeCommonType(out, schema.name, typeId);
 
     // delta=1 → Field []FieldWireType (field 1 of StructWireType)
     out.writeUInt(1n);
@@ -643,6 +669,23 @@ export class GobEncoder {
     out.writeUInt(0n);
     // delta=0 → end WireType
     out.writeUInt(0n);
+  }
+
+  /**
+   * Write a CommonType (Name, Id). An empty name is omitted, as Go omits it:
+   * Go sends no name for a struct or marshaler type first reached through a
+   * pointer, a map, or an array.
+   */
+  private _writeCommonType(out: GobWriter, name: string, typeId: number): void {
+    if (name !== '') {
+      out.writeUInt(1n); // delta=1 → Name
+      out.writeString(name);
+      out.writeUInt(1n); // delta=1 → Id
+    } else {
+      out.writeUInt(2n); // Name omitted, delta=2 → Id
+    }
+    out.writeInt(BigInt(typeId));
+    out.writeUInt(0n); // end CommonType
   }
 
   /** Write a FieldWireType (Name, Id) for a field. */
@@ -743,7 +786,7 @@ export class GobEncoder {
     const f = ft as GobFieldType;
     if (f.kind === 'primitive') return String(f.typeId);
     if (f.kind === 'semantic') return this._typeSignature(f.wire);
-    if (f.kind === 'struct') return `s:${f.schema.name}`;
+    if (f.kind === 'struct') return `s:${this._schemaKey(f.schema)}`;
     if (f.kind === 'slice') return `slice:${this._typeSignature(f.elem)}`;
     if (f.kind === 'array') return `array:${this._typeSignature(f.elem)}:${f.length}`;
     if (f.kind === 'map') return `map:${this._typeSignature(f.key)}:${this._typeSignature(f.elem)}`;
