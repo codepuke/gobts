@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "key_hex": "fe",
+      "value": 2
+    },
+    {
+      "key_hex": "ff",
+      "value": 1
+    }
+  ],
+  "type": "map_bytes_keys"
+}

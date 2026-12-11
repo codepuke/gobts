@@ -48,7 +48,7 @@ field names carried on the wire.
 | `float64` | `number` | |
 | `float32` | `number` | Encoded as float64 on the wire |
 | `complex128` | `Complex` | `{ re: number, im: number }` |
-| `string` | `string` | UTF-8 |
+| `string` | `string` | UTF-8; invalid UTF-8 throws unless `stringErrors: 'replace'` |
 | `[]byte` | `Uint8Array` | |
 | `[]T` | `T[]` | |
 | `[N]T` | `T[]` | Fixed-length information is lost on decode |

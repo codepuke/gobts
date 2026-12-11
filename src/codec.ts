@@ -149,7 +149,9 @@ export class GobReader {
   constructor(bytes: Uint8Array, offset = 0) {
     this._buf = bytes;
     this._pos = offset;
-    this._dec = new TextDecoder();
+    // ignoreBOM keeps a leading U+FEFF: it is part of the Go string, and the
+    // default would strip it.
+    this._dec = new TextDecoder('utf-8', { ignoreBOM: true });
     this._f64buf = new Float64Array(1);
     this._f64bytes = new Uint8Array(this._f64buf.buffer);
   }
@@ -232,7 +234,14 @@ export class GobReader {
 
   readString(): string {
     const len = Number(this.readUInt());
-    const bytes = this.readRaw(len);
+    return this.text(this.readRaw(len));
+  }
+
+  /**
+   * Decode a string's bytes from the stream. Invalid UTF-8 becomes U+FFFD; a
+   * subclass may reject it instead.
+   */
+  text(bytes: Uint8Array): string {
     return this._dec.decode(bytes);
   }
 

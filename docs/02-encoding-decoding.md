@@ -77,7 +77,7 @@ Every error class extends `GobError`, which extends `Error`.
 
 | Class | Raised when |
 |---|---|
-| `GobDecodeError` | The wire data is malformed, references an unknown type, or nests deeper than `maxDepth` |
+| `GobDecodeError` | The wire data is malformed, references an unknown type, nests deeper than `maxDepth`, holds a string that is not valid UTF-8 (unless `stringErrors: 'replace'`), or a codec rejects its bytes |
 | `UnexpectedEndOfStreamError` | The buffer ended partway through a value (a `GobDecodeError`) |
 | `GobEncodeError` | A value is out of range, or a schema is unsupported |
 | `EndOfStreamError` | The buffer ended cleanly between two values |

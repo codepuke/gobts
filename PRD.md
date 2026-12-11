@@ -464,6 +464,8 @@ export interface DecodeOptions {
   registry?: Map<string, (fields: Record<string, unknown>) => unknown>;
   /** Deepest value nesting followed before GobDecodeError. Default DEFAULT_MAX_DEPTH (1000). */
   maxDepth?: number;
+  /** Invalid UTF-8 in a string: 'strict' (default) throws GobDecodeError; 'replace' decodes U+FFFD. */
+  stringErrors?: 'strict' | 'replace';
 }
 ```
 

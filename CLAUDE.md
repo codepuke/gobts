@@ -102,6 +102,7 @@ Bugs here are silent and expensive. Every change that touches encoding or decodi
 - **Nested struct fields are unwrapped** — no type-def, no byte-count prefix, just raw delta-encoded bytes + `0x00`.
 - **`BinaryMarshaler` type names on the wire are unqualified** (`"Time"`, `"UUID"`) — from Go's `reflect.Type.Name()`. This is distinct from `interface{}` concrete-type registration, which uses qualified names (`"main.Point"`).
 - **`time.Time` is a `GobEncoder`, NOT a `BinaryMarshaler`.** The `TimeCodec` must advertise `kind: 'gob'` — wire-type field index 4 (`GobEncoderT`). Using `'binary'` produces bytes Go rejects. The C# port hit this; preempt it here.
+- **A Go string is bytes, not text.** Strings decode strictly by default (`DecodeOptions.stringErrors`: `'strict'` throws on invalid UTF-8, `'replace'` gives U+FFFD). Every `TextDecoder` must pass `ignoreBOM: true`: the default silently strips a leading U+FEFF, which is part of the Go string.
 - **Go map iteration is non-deterministic.** Never byte-compare map-containing gob output. Compare decoded values structurally.
 
 When in doubt, re-read the "Lessons Learned" section of `PRD.md`.

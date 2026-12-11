@@ -14,6 +14,11 @@ title: Limitations and Performance
   a custom codec for nanosecond or offset fidelity.
 - **Encoding `interface{}` requires type registration.** Decoding never does —
   the stream is self-describing.
+- **Strings must be valid UTF-8 to decode.** A Go `string` may hold any bytes;
+  the decoder throws `GobDecodeError` on one that is not UTF-8, unless
+  `DecodeOptions.stringErrors` is `'replace'`, which decodes invalid sequences
+  as U+FFFD and loses the original bytes. Use `[]byte` for binary data.
+  Encoding a string with a lone UTF-16 surrogate writes U+FFFD in its place.
 - **`SemanticType` converts on encode only.** The decoder returns the underlying
   wire primitive; convert after decoding.
 - **Array length is not preserved.** `[3]int` decodes to a `bigint[]` of length
@@ -25,6 +30,8 @@ title: Limitations and Performance
   sees as equal become one entry, and the last one read wins. In a `map[any]T`,
   `int(1)`, `int64(1)` and `uint(1)` all decode to `1n`. In a `map[float64]T`,
   every NaN key (each unequal to the others in Go) decodes to the same `NaN`.
+  With `stringErrors: 'replace'`, invalid UTF-8 keys can decode to the same
+  string.
   Struct and array keys decode to fresh objects, so they never collapse, but
   `get()` cannot find them by value: iterate the map instead.
 - **No recursive schemas.** A `Schema` cannot refer to itself, so a

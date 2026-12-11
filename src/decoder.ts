@@ -36,6 +36,13 @@ export type CodecMap = Record<string, Codec<unknown>>;
 
 export interface DecodeOptions {
   codecs?: CodecMap;
+  /**
+   * What to do with a string that is not valid UTF-8, which a Go string may
+   * be. `'strict'` (the default) throws `GobDecodeError`. `'replace'` decodes
+   * it with U+FFFD replacement characters, losing the original bytes, so
+   * distinct strings can decode equal (and collapse as map keys).
+   */
+  stringErrors?: 'strict' | 'replace';
   registry?: Map<string, (fields: Record<string, unknown>) => unknown>;
   /**
    * Deepest nesting of values the decoder follows before rejecting the
@@ -82,8 +89,28 @@ const BOOTSTRAP_IDS = new Set([
  * lie inside it, so running off the end is corrupt data, not end of stream.
  */
 class MessageReader extends GobReader {
+  // Set for stringErrors: 'strict'.
+  private readonly _fatal: TextDecoder | null;
+
+  constructor(strict: boolean) {
+    super(EMPTY);
+    this._fatal = strict ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }) : null;
+  }
+
   protected override underflow(detail: string): never {
     throw new GobDecodeError(`corrupt message: it ends early, ${detail}`);
+  }
+
+  override text(bytes: Uint8Array): string {
+    if (this._fatal === null) return super.text(bytes);
+    try {
+      return this._fatal.decode(bytes);
+    } catch (e) {
+      throw new GobDecodeError(
+        "a string in the stream is not valid UTF-8; set DecodeOptions.stringErrors to 'replace' to decode it with U+FFFD replacement characters",
+        { cause: e },
+      );
+    }
   }
 }
 
@@ -112,7 +139,6 @@ export class GobDecoder {
   // can continue in a later message, and the code decoding the enclosing
   // value must then carry on in that message too, as encoding/gob does.
   private readonly _msg: MessageReader;
-  private readonly _text: TextDecoder;
   private _depth: number;
   private readonly _maxDepth: number;
   // Type IDs registered by the decode() in progress, removed again if the
@@ -129,8 +155,11 @@ export class GobDecoder {
     this._buf = bytes;
     this._pos = 0;
     this._next = 0;
-    this._msg = new MessageReader(EMPTY);
-    this._text = new TextDecoder();
+    const stringErrors = options?.stringErrors ?? 'strict';
+    if (stringErrors !== 'strict' && stringErrors !== 'replace') {
+      throw new RangeError(`stringErrors must be 'strict' or 'replace', got ${String(stringErrors)}`);
+    }
+    this._msg = new MessageReader(stringErrors === 'strict');
     this._depth = 0;
     this._defined = [];
 
@@ -556,7 +585,7 @@ export class GobDecoder {
     if (nameLen > BigInt(MAX_INTERFACE_NAME)) {
       throw new GobDecodeError(`interface type name of ${nameLen} bytes exceeds the ${MAX_INTERFACE_NAME}-byte limit`);
     }
-    const typeName = this._text.decode(r.readRaw(Number(nameLen)));
+    const typeName = r.text(r.readRaw(Number(nameLen)));
 
     const concreteId = this._typeSequence(true);
     r.readUInt();

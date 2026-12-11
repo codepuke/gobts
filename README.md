@@ -76,7 +76,7 @@ obj.get('Y');                  // -7n
 | `float64` | `number` | |
 | `float32` | `number` | Encoded as float64 on the wire |
 | `complex128` | `Complex` | `{ re: number, im: number }` |
-| `string` | `string` | UTF-8 |
+| `string` | `string` | UTF-8; invalid UTF-8 throws unless `stringErrors: 'replace'` (see [Strings](#strings)) |
 | `[]byte` | `Uint8Array` | |
 | `[]T` | `T[]` | |
 | `[N]T` | `T[]` | Fixed-length info is lost on decode |
@@ -248,6 +248,16 @@ for (const value of dec) {
 `decode()` throws `EndOfStreamError` when the buffer ends cleanly between two values. `tryDecode()` returns `{ ok: false }` instead.
 
 If the buffer ends partway through a value, `decode()` throws `UnexpectedEndOfStreamError` and consumes nothing, so the same call succeeds after `feed()` supplies the rest. `tryDecode()` returns `{ ok: false }` in that case too; `hasMore()` stays `true` while a partial value is buffered, which is how to tell a truncated stream from a finished one.
+
+### Strings
+
+A Go `string` may hold any bytes, but a JavaScript string holds UTF-16 text. By default the decoder throws `GobDecodeError` on a string (or a type name) that is not valid UTF-8, and the message names the option that relaxes it:
+
+```ts
+const value = decode(bytes, { stringErrors: 'replace' });
+```
+
+`'replace'` decodes invalid sequences as U+FFFD, losing the original bytes, so two distinct Go strings can decode equal and collapse into one key of a `Map`. To move arbitrary bytes between Go and TypeScript intact, use `[]byte` (`Uint8Array`) on both sides. A leading byte-order mark (U+FEFF) is part of the string and is kept.
 
 ---
 
@@ -553,11 +563,12 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&p)
 - **No async API in v1.** Use `decoder.feed()` inside a chunk loop for streaming over WebSockets or Node streams.
 - **Array length not preserved.** `[3]int` decodes to `bigint[]` of length 3; re-encode with `ArrayOf(GOB_INT, 3)` to restore wire fidelity.
 - **Map ordering is non-deterministic** in Go. Byte-level comparison of map-containing gob streams is unreliable — decode and compare structurally.
-- **Distinct Go map keys can collapse.** A decoded `Map` compares keys with SameValueZero, so keys Go keeps apart but JavaScript sees as equal become one entry, the last one read winning: `int(1)`, `int64(1)` and `uint(1)` in a `map[any]T` all decode to `1n`, and every NaN key in a `map[float64]T` decodes to the same `NaN`. Struct and array keys decode to fresh objects and never collapse, but `get()` cannot find them by value: iterate instead.
+- **Distinct Go map keys can collapse.** A decoded `Map` compares keys with SameValueZero, so keys Go keeps apart but JavaScript sees as equal become one entry, the last one read winning: `int(1)`, `int64(1)` and `uint(1)` in a `map[any]T` all decode to `1n`, every NaN key in a `map[float64]T` decodes to the same `NaN`, and with `stringErrors: 'replace'` invalid UTF-8 keys can decode to the same string. Struct and array keys decode to fresh objects and never collapse, but `get()` cannot find them by value: iterate instead.
 - **No recursive schemas.** A `Schema` cannot refer to itself, so a self-referential struct cannot be encoded. Decoding one from Go works.
 - **Decoded nesting is capped** at `DecodeOptions.maxDepth` levels (default `DEFAULT_MAX_DEPTH` = 1,000); deeper values throw `GobDecodeError`. A self-referential Go type lets a hostile stream nest one level per byte. Node's default stack holds about 1,500 levels of the deepest shape, so raise the limit only with a bigger stack.
 - **Messages are capped at 1 GiB** (`MAX_MESSAGE_SIZE`). Counts and lengths from the wire never size an allocation on their own.
 - **`bigint` values outside `[-(2^63), 2^63-1]` throw `GobEncodeError`** — no silent truncation.
+- **Strings must be valid UTF-8 to decode** unless `DecodeOptions.stringErrors` is `'replace'`. Encoding a JavaScript string with a lone UTF-16 surrogate writes U+FFFD in its place, as `TextEncoder` does.
 - **`SemanticType` conversion is encode-side only.** The decoder has no schema to infer the semantic type from; it returns the underlying wire primitive (`bigint`, `number`, `string`, etc.). Apply your conversion after decoding.
 
 ---

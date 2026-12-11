@@ -477,6 +477,21 @@ func main() {
 		func(e *gob.Encoder) { must(e.Encode(map[Key]string{{A: 1, B: 2}: "x"})) },
 		M{"type": "map_struct_key", "entries": []M{{"key": M{"A": 1, "B": 2}, "value": "x"}}})
 
+	// --- Strings that are not valid UTF-8, and a leading byte-order mark ---
+	// A Go string holds any bytes. These two keys are distinct in Go but both
+	// become "\uFFFD" under U+FFFD replacement. JSON cannot hold them, so the
+	// sidecar gives each key's bytes in hex, in wire order.
+	genSorted(dir, "map_invalid_utf8",
+		map[string]int{"\xff": 1, "\xfe": 2}, []string{"\x01\xfe", "\x01\xff"},
+		M{
+			"type":    "map_bytes_keys",
+			"entries": []M{{"key_hex": "fe", "value": 2}, {"key_hex": "ff", "value": 1}},
+		})
+
+	gen(dir, "string_bom",
+		func(e *gob.Encoder) { must(e.Encode("\ufeffbom")) },
+		M{"type": "string", "value": "\ufeffbom"})
+
 	fmt.Println("Done generating test data.")
 }
 

@@ -5,7 +5,7 @@
 // sized by an untrusted count, or a silently wrong value.
 import { test, expect, describe } from 'bun:test';
 import fc from 'fast-check';
-import { GobDecoder, DEFAULT_MAX_DEPTH, MAX_MESSAGE_SIZE } from '../src/decoder.ts';
+import { GobDecoder, DEFAULT_MAX_DEPTH, MAX_MESSAGE_SIZE, type DecodeOptions } from '../src/decoder.ts';
 import { GobWriter } from '../src/codec.ts';
 import {
   EndOfStreamError, GobDecodeError, GobError, UnexpectedEndOfStreamError,
@@ -346,8 +346,8 @@ describe('nesting depth', () => {
 // ---------------------------------------------------------------------------
 
 /** Feed the stream a byte at a time; return each value and the offset at which it completed. */
-function feedBytewise(bytes: Uint8Array): { values: unknown[]; ends: number[] } {
-  const dec = new GobDecoder();
+function feedBytewise(bytes: Uint8Array, options?: DecodeOptions): { values: unknown[]; ends: number[] } {
+  const dec = new GobDecoder(undefined, options);
   const values: unknown[] = [];
   const ends: number[] = [];
   for (let k = 0; k < bytes.length; k++) {
@@ -365,16 +365,18 @@ describe('truncation', () => {
   for (const name of TESTDATA_NAMES) {
     test(`every cut of ${name} ends cleanly or as unexpected EOF`, () => {
       const bytes = new Uint8Array(loadTestdata(name).gobBytes);
-      const whole = [...new GobDecoder(bytes)].map(normalize);
+      // The one fixture with invalid UTF-8 decodes only with replacement.
+      const opts: DecodeOptions | undefined = name === 'map_invalid_utf8' ? { stringErrors: 'replace' } : undefined;
+      const whole = [...new GobDecoder(bytes, opts)].map(normalize);
 
       // Fed a byte at a time, the decoder yields the same values: a value
       // that is incomplete is rolled back, type definitions included.
-      const { values, ends } = feedBytewise(bytes);
+      const { values, ends } = feedBytewise(bytes, opts);
       expect(values.map(normalize)).toEqual(whole);
       expect(ends.at(-1)).toBe(bytes.length);
 
       for (let k = 0; k <= bytes.length; k++) {
-        const dec = new GobDecoder(bytes.subarray(0, k));
+        const dec = new GobDecoder(bytes.subarray(0, k), opts);
         const got: unknown[] = [];
         let err: unknown;
         for (;;) {
