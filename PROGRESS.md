@@ -15,7 +15,7 @@ Working log for implementing `gobts`. Claude Code reads this at the start of eac
 
 **Phase:** All phases complete ✅ — plus documentation-snippet integration (2026-08-20), the wire-format fix port from the gobspect sweep (2026-12-11) and the cross-port decisions D1-D10, prepared as v0.1.0 (2026-12-11).
 **Last session:** 2026-12-11 (Session 6): cross-port decisions D9, D7, D3, D1, D5, D2, D6, D10. See Discovered work #9 and #10.
-**Branch:** main (9 commits ahead of origin/main, not pushed, not tagged: the lead reviews, pushes, tags v0.1.0 and attaches the tarball)
+**Branch:** main (11 commits ahead of origin/main, not pushed, not tagged: the lead reviews, pushes, tags v0.1.0 and attaches the tarball)
 
 **Next session:** Release v0.1.0 (tag, GitHub release with the tarball built from 992d2b4 or later). Then the open items in Discovered work #10, or performance (see bench/results/baseline.md).
 
