@@ -522,3 +522,171 @@ describe('hostile field names', () => {
     expect('type' in v.fields).toBe(false);
   });
 });
+
+// ---------------------------------------------------------------------------
+// 8. Zero-value amplification
+//
+// Every decoded struct holds all its declared fields, zero-filled where the
+// wire omits them. A wide definition followed by one-byte values used to cost
+// one zero value per field per byte, bounded by nothing but the definition.
+// Each decoder now has a budget: 1 Mi field slots, plus 64 per byte of every
+// message read, minus each struct value's field count.
+// ---------------------------------------------------------------------------
+
+describe('zero-value budget', () => {
+  /** A definition of struct type 65 with `n` interface fields, and its stream bytes. */
+  function wideDef(n: number): Uint8Array {
+    const fields: Array<[string, bigint]> = [];
+    for (let i = 0; i < n; i++) fields.push([i.toString(36), INTERFACE]);
+    return def(65n, w => structType(w, 65n, 'Wide', fields));
+  }
+
+  // One struct value of type 65 with every field zero: 2-byte message bodies.
+  const emptyValue = body(w => { w.writeInt(65n); w.writeUInt(0n); });
+
+  // Without the budget, each value below would fill 20,000 slots, however
+  // many there are. With it, the definition's own bytes buy about 500 of them
+  // (its credit grows with its size, so a wider one buys about as many), and
+  // the rest fail.
+  test('a 20,000-field definition and many tiny value messages hit the budget', () => {
+    const fields = 20_000;
+    const definition = wideDef(fields);
+    const values = 2_000;
+    const bytes = stream(definition, ...Array.from({ length: values }, () => emptyValue));
+
+    const dec = new GobDecoder(bytes);
+    let decoded = 0;
+    let err: unknown;
+    const t0 = performance.now();
+    for (;;) {
+      try {
+        dec.decode();
+        decoded++;
+      } catch (e) {
+        err = e;
+        break;
+      }
+    }
+    const elapsed = performance.now() - t0;
+    expect(err).toBeInstanceOf(GobDecodeError);
+    expect((err as Error).message).toContain('zero-value budget exhausted');
+    // The budget allows exactly this many values: the initial 1 Mi slots plus
+    // 64 per byte of the definition and of each value message (3 framed bytes,
+    // 2 of them the body).
+    const defBody = definition.length;
+    let budget = 1 << 20;
+    budget += 64 * defBody;
+    let allowed = 0;
+    for (;;) {
+      budget += 64 * emptyValue.length - fields;
+      if (budget < 0) break;
+      allowed++;
+    }
+    expect(decoded).toBe(allowed);
+    expect(decoded).toBeLessThan(values);
+    // Bounded by the input's size, not by the definition times the values.
+    expect(elapsed).toBeLessThan(10_000);
+  });
+
+  test("a value's own bytes buy its slots: what fails is zero-filled width, not size", () => {
+    const fields = 2_000;
+    // Each value costs 2,000 slots and earns 192: about 1,160 values spend the
+    // initial budget and the definition's credit (64 per byte of its 16 KB).
+    const bytes = stream(wideDef(fields), ...Array.from({ length: 1_500 }, () => emptyValue));
+    expect(() => [...new GobDecoder(bytes)]).toThrow(/zero-value budget/);
+    // A value that is mostly payload earns more than it costs.
+    const fat = body(w => {
+      w.writeInt(65n);
+      w.writeUInt(1n);
+      w.writeString('main.Pad');
+      w.writeInt(STRING);
+      const s = 'x'.repeat(40);
+      w.writeUInt(BigInt(s.length + 2));
+      w.writeUInt(0n);
+      w.writeString(s);
+      w.writeUInt(0n);
+    });
+    const ok = stream(wideDef(fields), ...Array.from({ length: 1_500 }, () => fat));
+    expect([...new GobDecoder(ok)].length).toBe(1_500);
+  });
+
+  test('legitimate wide structs still decode: 300 fields, a slice of mostly-zero values', () => {
+    const fields: Array<[string, bigint]> = [];
+    for (let i = 0; i < 300; i++) fields.push([`Field${i}`, INT]);
+    const elems = 3_000;
+    const bytes = stream(
+      def(65n, w => structType(w, 65n, 'Row', fields)),
+      def(66n, w => sliceType(w, 66n, 65n)),
+      body(w => {
+        w.writeInt(66n);
+        w.writeUInt(0n);
+        w.writeUInt(BigInt(elems));
+        for (let i = 0; i < elems; i++) {
+          w.writeUInt(1n); w.writeInt(BigInt(i));   // Field0 = i
+          w.writeUInt(150n); w.writeInt(7n);        // Field150 = 7
+          w.writeUInt(0n);
+        }
+      }),
+    );
+    const rows = new GobDecoder(bytes).decode<GobObject[]>();
+    expect(rows.length).toBe(elems);
+    expect(rows[2_999]!.get('Field0')).toBe(2_999n);
+    expect(rows[2_999]!.get('Field150')).toBe(7n);
+    expect(rows[2_999]!.get('Field299')).toBe(0n);
+    expect(rows[0]!.keys().length).toBe(300);
+  });
+
+  test('an incomplete value gives its spending back', () => {
+    // Wide: 5,000 fields, the first an interface. Its second value holds a
+    // Leaf, new to the stream, so it spans three messages: the start of the
+    // value, Leaf's definition, and the rest. Fed a byte at a time, the
+    // decoder retries the value at every byte of the last message, and each
+    // attempt charges Wide's 5,000 slots again while earning back only the
+    // re-read messages' 2,000 or so. Without the rollback, 2,000 bytes of
+    // retries would spend the budget.
+    const n = 5_000;
+    const wideFields: Array<[string, bigint]> = [['I', INTERFACE]];
+    for (let i = 1; i < n; i++) wideFields.push([i.toString(36), INT]);
+    const long = 'y'.repeat(2_000);
+    const first = stream(def(65n, w => structType(w, 65n, 'Wide', wideFields)), emptyValue);
+    const second = stream(
+      body(w => { w.writeInt(65n); w.writeUInt(1n); w.writeString('main.Leaf'); }),
+      def(66n, w => structType(w, 66n, 'Leaf', [['S', STRING]])),
+      body(w => {
+        w.writeInt(66n);
+        w.writeUInt(0n);                    // byte count (advisory)
+        w.writeUInt(1n); w.writeString(long);
+        w.writeUInt(0n);                    // end of Leaf
+        w.writeUInt(0n);                    // end of Wide
+      }),
+    );
+    const dec = new GobDecoder(first);
+    dec.decode();
+    let second_: unknown;
+    for (let k = 0; k < second.length; k++) {
+      dec.feed(second.subarray(k, k + 1));
+      const r = dec.tryDecode();
+      if (r.ok) second_ = r.value;
+    }
+    expect(((second_ as GobObject).get('I') as GobObject).get('S')).toBe(long);
+  });
+
+  test('the zero template is copied: mutable zero values are fresh per struct', () => {
+    const bytes = stream(
+      def(66n, w => sliceType(w, 66n, INT)),
+      def(67n, w => mapType(w, 67n, STRING, INT)),
+      def(65n, w => structType(w, 65n, 'Z', [['S', 66n], ['M', 67n], ['B', 5n], ['N', INT]])),
+      body(w => { w.writeInt(65n); w.writeUInt(0n); }),
+      body(w => { w.writeInt(65n); w.writeUInt(0n); }),
+    );
+    const [a, b] = [...new GobDecoder(bytes)] as GobObject[];
+    expect(a!.keys()).toEqual(['S', 'M', 'B', 'N']);
+    expect(a!.get('S')).toEqual([]);
+    expect(a!.get('S')).not.toBe(b!.get('S'));
+    expect(a!.get('M')).not.toBe(b!.get('M'));
+    expect(a!.get('B')).not.toBe(b!.get('B'));
+    expect(a!.fields).not.toBe(b!.fields);
+    (a!.get('S') as unknown[]).push(1n);
+    expect(b!.get('S')).toEqual([]);
+  });
+});

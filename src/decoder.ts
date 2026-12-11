@@ -68,6 +68,20 @@ export const DEFAULT_MAX_DEPTH = 1000;
  */
 export const MAX_MESSAGE_SIZE = 1 << 30;
 
+/**
+ * The zero-value budget. A decoded struct holds every declared field, so each
+ * struct value fills as many slots as its type has fields, with a zero value
+ * for each field the wire omits. A hostile stream could define a type with
+ * 50,000 fields and follow it with one-byte values, for 50,000 slots per
+ * byte. Each decoder therefore starts with FIELD_BUDGET slots, gains
+ * FIELD_SLOTS_PER_BYTE for every byte of every message it reads (type
+ * definitions included), and spends a struct's field count on each struct
+ * value. Running out is a GobDecodeError. A constant, not an option: it bounds
+ * the work by the input's size, which no legitimate stream comes near.
+ */
+const FIELD_BUDGET = 1 << 20;
+const FIELD_SLOTS_PER_BYTE = 64;
+
 // Lowest type ID a stream may define (encoding/gob's firstUserId): IDs below it
 // are reserved for gob's built-in types.
 const FIRST_DEFINABLE_TYPE_ID = 64;
@@ -76,6 +90,42 @@ const FIRST_DEFINABLE_TYPE_ID = 64;
 const MAX_INTERFACE_NAME = 1024;
 
 const EMPTY = new Uint8Array(0);
+
+/**
+ * The zero-valued fields of a struct type, built once per type: `template`
+ * holds every field with its zero value (shared, immutable ones), and
+ * `fresh` lists the fields whose zero value is mutable and must be created
+ * per struct value.
+ */
+interface ZeroTemplate {
+  readonly template: Readonly<Record<string, unknown>>;
+  readonly names: readonly string[];
+  readonly values: readonly unknown[];
+  readonly fresh: ReadonlyArray<readonly [string, () => unknown]>;
+  // True when no field is named __proto__, so the template can be copied by
+  // assignment: faster than spread, but assignment uses [[Set]], and would
+  // set the copy's prototype instead of defining that field.
+  readonly assignable: boolean;
+}
+
+// Up to this many fields, Object.assign copies a template fastest. Past it,
+// V8 keeps objects as hash tables and a loop of assignments is several times
+// faster.
+const ASSIGN_LIMIT = 1024;
+
+/** A new fields object holding a struct type's zero values. */
+function copyTemplate(zero: ZeroTemplate): Record<string, unknown> {
+  if (!zero.assignable) return { ...zero.template };
+  if (zero.names.length <= ASSIGN_LIMIT) return Object.assign({}, zero.template);
+  const out: Record<string, unknown> = {};
+  const { names, values } = zero;
+  for (let i = 0; i < names.length; i++) out[names[i]!] = values[i];
+  return out;
+}
+
+const newSlice = (): unknown[] => [];
+const newMap = (): Map<unknown, unknown> => new Map();
+const newBytes = (): Uint8Array => new Uint8Array(0);
 
 // Bootstrap type IDs that are always in the registry as null.
 const BOOTSTRAP_IDS = new Set([
@@ -141,6 +191,9 @@ export class GobDecoder {
   private readonly _msg: MessageReader;
   private _depth: number;
   private readonly _maxDepth: number;
+  // Struct field slots this decoder may still fill (see FIELD_BUDGET).
+  private _budget: number;
+  private readonly _zeroTemplates: Map<number, ZeroTemplate>;
   // Type IDs registered by the decode() in progress, removed again if the
   // value turns out to be incomplete so that a retry after feed() can re-read
   // their definitions.
@@ -162,6 +215,8 @@ export class GobDecoder {
     this._msg = new MessageReader(stringErrors === 'strict');
     this._depth = 0;
     this._defined = [];
+    this._budget = FIELD_BUDGET;
+    this._zeroTemplates = new Map();
 
     const maxDepth = options?.maxDepth ?? DEFAULT_MAX_DEPTH;
     if (!Number.isInteger(maxDepth) || maxDepth < 1) {
@@ -214,6 +269,7 @@ export class GobDecoder {
    */
   decode<T = unknown>(): T {
     const start = this._pos;
+    const budget = this._budget;
     this._next = start;
     this._depth = 0;
     this._defined = [];
@@ -226,8 +282,13 @@ export class GobDecoder {
       return value as T;
     } catch (e) {
       if (e instanceof UnexpectedEndOfStreamError) {
-        for (const id of this._defined) this._typeRegistry.delete(id);
+        for (const id of this._defined) {
+          this._typeRegistry.delete(id);
+          this._zeroTemplates.delete(id);
+          this._schemas.forget(id);
+        }
         this._pos = start;
+        this._budget = budget;
         throw e;
       }
       // Corrupt data: skip the messages read, as encoding/gob does. (After a
@@ -331,6 +392,7 @@ export class GobDecoder {
     }
     this._msg.load(buf.subarray(p, p + len));
     this._next = p + len;
+    this._budget += FIELD_SLOTS_PER_BYTE * len;
     return true;
   }
 
@@ -481,14 +543,21 @@ export class GobDecoder {
     structT: StructWireType,
     qualifiedName?: string,
   ): GobObject | unknown {
-    // Pre-populate all fields with their zero values.
-    const fields: Record<string, unknown> = {};
-    for (const f of structT.fields) {
-      setField(fields, f.name, this._zeroValue(f.id));
+    const numFields = structT.fields.length;
+    this._budget -= numFields;
+    if (this._budget < 0) {
+      throw new GobDecodeError(
+        `zero-value budget exhausted: a ${numFields}-field struct "${structT.common.name}" would fill more struct fields than the stream's size allows (${FIELD_BUDGET} plus ${FIELD_SLOTS_PER_BYTE} per byte read)`,
+      );
     }
 
+    // Pre-populate all fields with their zero values. Every field is then an
+    // own property, so assigning to one by name (even __proto__) sets it.
+    const zero = this._zeroTemplate(typeId, structT);
+    const fields = copyTemplate(zero);
+    for (const [name, make] of zero.fresh) fields[name] = make();
+
     const r = this._msg;
-    const numFields = structT.fields.length;
     let fieldNum = -1;
     // A zero delta ends the struct; so does the end of the message, as in
     // encoding/gob.
@@ -503,7 +572,7 @@ export class GobDecoder {
       }
       fieldNum += Number(delta);
       const fieldDef = structT.fields[fieldNum]!;
-      setField(fields, fieldDef.name, this._decodeValue(fieldDef.id));
+      fields[fieldDef.name] = this._decodeValue(fieldDef.id);
     }
 
     const typeName = structT.common.name;
@@ -596,19 +665,50 @@ export class GobDecoder {
   // Private: helpers
   // ---------------------------------------------------------------------------
 
+  /** The zero-valued fields of struct type `typeId`, built on its first value. */
+  private _zeroTemplate(typeId: number, structT: StructWireType): ZeroTemplate {
+    let zero = this._zeroTemplates.get(typeId);
+    if (zero !== undefined) return zero;
+    const template: Record<string, unknown> = {};
+    const fresh: Array<readonly [string, () => unknown]> = [];
+    for (const f of structT.fields) {
+      const z = this._zeroValue(f.id);
+      if (typeof z === 'function') {
+        // A placeholder, so the field keeps its place in the key order.
+        setField(template, f.name, null);
+        fresh.push([f.name, z as () => unknown]);
+      } else {
+        setField(template, f.name, z);
+      }
+    }
+    zero = {
+      template,
+      names: Object.keys(template),
+      values: Object.values(template),
+      fresh,
+      assignable: !Object.hasOwn(template, '__proto__'),
+    };
+    this._zeroTemplates.set(typeId, zero);
+    return zero;
+  }
+
+  /**
+   * The zero value of a field of type `typeId`, or, for a type whose zero
+   * value is mutable, a function making a fresh one.
+   */
   private _zeroValue(typeId: number): unknown {
     if (typeId === BOOL) return false;
     if (typeId === INT || typeId === UINT) return 0n;
     if (typeId === FLOAT) return 0;
     if (typeId === STRING) return '';
-    if (typeId === BYTES) return new Uint8Array(0);
+    if (typeId === BYTES) return newBytes;
     if (typeId === COMPLEX) return Complex.ZERO;
     if (typeId === INTERFACE) return null;
 
     const wt = this._typeRegistry.get(typeId);
     if (wt !== undefined && wt !== null) {
-      if (wt.slice !== undefined || wt.array !== undefined) return [];
-      if (wt.map !== undefined) return new Map();
+      if (wt.slice !== undefined || wt.array !== undefined) return newSlice;
+      if (wt.map !== undefined) return newMap;
     }
     return null;
   }
@@ -674,6 +774,12 @@ class WireSchemas {
 
   constructor(types: ReadonlyMap<number, WireType | null>) {
     this._types = types;
+  }
+
+  /** Drop what was cached for a type ID whose definition was rolled back. */
+  forget(id: number): void {
+    this._schemas.delete(id);
+    this._thunks.delete(id);
   }
 
   /** A function returning the schema of struct type `id`, shared by all its values. */

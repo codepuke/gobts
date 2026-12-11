@@ -47,6 +47,16 @@ title: Limitations and Performance
   length is rejected as corrupt before any of it is buffered. Element counts and
   string lengths are never trusted to size an allocation: a hostile message
   fails on the bytes it actually has.
+- **Zero-filled struct fields are budgeted.** A decoded struct holds every
+  field its type declares, with a zero value for each one the wire omits, so a
+  hostile stream could define a type with 50,000 fields and follow it with
+  one-byte values. Each decoder therefore fills at most 1,048,576 field slots
+  plus 64 for every byte of every message it reads, and spends a struct's field
+  count on each struct value. Running out is a `GobDecodeError`. It is a
+  constant, not an option, and legitimate streams stay far inside it: a value's
+  bytes pay for its slots unless nearly all its fields are zero. The tight case
+  is a slice of wide, all-zero structs, such as several thousand 300-field
+  structs with every field zero.
 - **No async API.** Drive `decoder.feed()` from your own chunk loop for
   WebSocket or Node stream sources.
 
