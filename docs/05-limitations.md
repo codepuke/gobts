@@ -12,8 +12,10 @@ title: Limitations and Performance
 - **`time.Time` loses offset and sub-millisecond precision** through
   `TimeCodec`. Decode without it (the `GobEncoded` keeps every bit) or register
   a custom codec for nanosecond or offset fidelity.
-- **Encoding `interface{}` requires type registration.** Decoding never does —
-  the stream is self-describing.
+- **Encoding `interface{}` needs the Go type's name.** Register a struct's
+  schema, or wrap any value in a `GobInterface`. Decoding never does — the
+  stream is self-describing — and returns interface values unwrapped, so
+  re-encoding a decoded non-struct interface value takes a `GobInterface`.
 - **Strings must be valid UTF-8 to decode.** A Go `string` may hold any bytes;
   the decoder throws `GobDecodeError` on one that is not UTF-8, unless
   `DecodeOptions.stringErrors` is `'replace'`, which decodes invalid sequences

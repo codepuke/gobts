@@ -245,6 +245,45 @@ export class GobObject {
 }
 
 // ---------------------------------------------------------------------------
+// GobInterface — a value for an interface{} position, with its Go type
+// ---------------------------------------------------------------------------
+
+/**
+ * A value to encode in an `interface{}` position, with the two things the
+ * encoder cannot work out from a JavaScript value: the name the Go side
+ * registered its type under, and its gob type.
+ *
+ * Go's names are `reflect.Type.String()`: `"int"`, `"string"`, `"float64"`,
+ * `"bool"`, `"[]int"`, `"[]uint8"` (for `[]byte`), `"map[string]int"`, and
+ * `"main.Point"` for a struct in package main. Go registers the basic types
+ * and slices of them itself, but not maps or anything else: the Go reader
+ * must `gob.Register(map[string]int{})` before it can decode one.
+ *
+ * ```ts
+ * new GobInterface('int', GOB_INT, 42n)
+ * new GobInterface('[]string', SliceOf(GOB_STRING), ['a', 'b'])
+ * new GobInterface('main.Point', PointSchema, { X: 3n, Y: 4n })
+ * ```
+ *
+ * Encoded on its own, it is a top-level interface value, as Go's
+ * `enc.Encode(&x)` writes for `x` of type `any`. A struct in an interface
+ * field can still be a `GobObject` whose type is registered with the
+ * encoder. The decoder returns interface values unwrapped, so re-encoding a
+ * decoded non-struct interface value takes a `GobInterface`.
+ */
+export class GobInterface {
+  readonly goName: string;
+  readonly type: GobFieldType;
+  readonly value: unknown;
+
+  constructor(goName: string, type: GobFieldType, value: unknown) {
+    this.goName = goName;
+    this.type = type;
+    this.value = value;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Primitive constants — use `as const` to preserve literal typeId types for
 // InferSchema<S> type inference.
 // ---------------------------------------------------------------------------

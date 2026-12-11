@@ -1,6 +1,6 @@
 import { GobWriter } from './codec.ts';
 import { GobEncodeError } from './errors.ts';
-import { Complex, GobEncoded, GobObject, Schema, type GobFieldType, type MarshalerKind } from './types.ts';
+import { Complex, GobEncoded, GobInterface, GobObject, Schema, type GobFieldType, type MarshalerKind } from './types.ts';
 import type { Codec, CodecMap } from './decoder.ts';
 import {
   BOOL, INT, UINT, FLOAT, BYTES, STRING, COMPLEX, INTERFACE,
@@ -99,6 +99,17 @@ export class GobEncoder {
   }
 
   private _encodeTopLevel(value: unknown, options?: EncodeOptions): void {
+    if (value instanceof GobInterface) {
+      // A top-level interface value, as Go's Encode(&x) writes for x of
+      // type any: type ID 8, then the value as a singleton.
+      const payload = new GobWriter();
+      payload.writeInt(BigInt(INTERFACE));
+      payload.writeUInt(0n);
+      this._writeInterfaceField(payload, value);
+      this._flush(this._writer(), payload);
+      return;
+    }
+
     const schema = options?.schema;
     if (schema !== undefined) {
       // Encode a struct.
@@ -450,34 +461,62 @@ export class GobEncoder {
       return;
     }
 
-    // Find the concrete type.
-    let goName: string | undefined;
-    let concreteSchema: Schema | undefined;
-    let concreteValue: Record<string, unknown>;
-
-    if (value instanceof GobObject) {
-      goName = value.type;
-      // Look up the registered schema for this type.
-      concreteSchema = this._interfaceRegistry.get(goName);
-      if (concreteSchema === undefined) {
-        throw new GobEncodeError(`interface field: no schema registered for "${goName}". Call encoder.register(goName, schema).`);
+    // Find the concrete type: a GobInterface names it, a GobObject's type
+    // must be registered.
+    let goName: string;
+    let ft: GobFieldType;
+    let concrete: unknown;
+    if (value instanceof GobInterface) {
+      goName = value.goName;
+      ft = value.type;
+      concrete = value.value;
+      if (goName === '') {
+        throw new GobEncodeError('GobInterface: the Go type name must not be empty');
       }
-      concreteValue = value.fields as Record<string, unknown>;
-    } else if (typeof value === 'object' && value !== null) {
-      // Plain object: need explicit registration.
-      throw new GobEncodeError('interface field with plain object requires a registered GobObject');
+      if (ft.kind === 'primitive' && ft.typeId === INTERFACE) {
+        throw new GobEncodeError(`GobInterface "${goName}": an interface value cannot hold an interface type`);
+      }
+      if (concrete === null || concrete === undefined) {
+        throw new GobEncodeError(`GobInterface "${goName}": the value must not be null (a nil interface is null itself)`);
+      }
+      // A semantic type converts its value, then travels as its wire type.
+      while (ft.kind === 'semantic') {
+        concrete = ft.encode(concrete);
+        ft = ft.wire;
+      }
+    } else if (value instanceof GobObject) {
+      goName = value.type;
+      const schema = this._interfaceRegistry.get(goName);
+      if (schema === undefined) {
+        throw new GobEncodeError(
+          `interface field: no schema registered for "${goName}". Call encoder.register(goName, schema), or wrap the value in a GobInterface.`,
+        );
+      }
+      ft = schema;
+      concrete = value;
     } else {
-      throw new GobEncodeError(`interface field: cannot encode primitive ${typeof value} as interface (use a struct)`);
+      const what = typeof value === 'object' ? 'a plain object' : `a ${typeof value}`;
+      throw new GobEncodeError(
+        `interface field: cannot encode ${what} as an interface value without its Go type; wrap it, as in new GobInterface('int', GOB_INT, 42n)`,
+      );
     }
 
     out.writeString(goName);
-    this._sendType(this._writer(), out, concreteSchema);
-    out.writeInt(BigInt(this._typeIdOf(concreteSchema)));
+    this._sendType(this._writer(), out, ft);
+    out.writeInt(BigInt(this._typeIdOf(ft)));
 
+    // The concrete value, as encoding/gob's encode() writes it: a struct's
+    // fields directly, anything else as a singleton (a zero delta, then the
+    // value, sent even when it is zero).
     const data = new GobWriter();
     this._writers.push(out);
     try {
-      this._writeStructPayload(data, concreteValue, concreteSchema);
+      if (ft.kind === 'struct') {
+        this._writeStructPayload(data, concrete as Record<string, unknown> | GobObject, ft.schema);
+      } else {
+        data.writeUInt(0n);
+        this._writeFieldValue(data, concrete, ft);
+      }
     } finally {
       this._writers.pop();
     }

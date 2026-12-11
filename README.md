@@ -353,6 +353,35 @@ Note the asymmetry with the encoder: `encoder.register(goName, schema)` writes
 `goName` into the interface header, so it must be the **qualified** name that
 the Go decoder expects.
 
+### Encoding any value into an interface: `GobInterface`
+
+A registered `GobObject` covers structs. For anything else (an int, a string, a slice, a map), and for a struct without registering it, wrap the value in a `GobInterface` with its Go name and gob type:
+
+```ts
+import { encode, GobInterface, Schema, SliceOf, MapOf, GOB_INT, GOB_STRING, GOB_INTERFACE } from 'gobts';
+
+const Box = new Schema('Box', { Value: GOB_INTERFACE });
+encode({ Value: new GobInterface('int', GOB_INT, 42n) }, { schema: Box });
+encode({ Value: new GobInterface('[]string', SliceOf(GOB_STRING), ['a', 'b']) }, { schema: Box });
+encode({ Value: new GobInterface('map[string]int', MapOf(GOB_STRING, GOB_INT), new Map([['a', 1n]])) }, { schema: Box });
+
+// On its own: a top-level interface value, as Go's enc.Encode(&x) writes for x of type any.
+encode(new GobInterface('int', GOB_INT, 42n));
+```
+
+The name is Go's `reflect.Type.String()`:
+
+| Go value | Go name | gob type |
+|---|---|---|
+| `int`, `int64`, `uint` | `"int"`, `"int64"`, `"uint"` | `GOB_INT`, `GOB_INT`, `GOB_UINT` |
+| `float64`, `bool`, `string` | `"float64"`, `"bool"`, `"string"` | `GOB_FLOAT`, `GOB_BOOL`, `GOB_STRING` |
+| `[]byte` | `"[]uint8"` | `GOB_BYTES` |
+| `[]int`, `[]string` | `"[]int"`, `"[]string"` | `SliceOf(GOB_INT)`, `SliceOf(GOB_STRING)` |
+| `map[string]int` | `"map[string]int"` | `MapOf(GOB_STRING, GOB_INT)` |
+| `main.Point` | `"main.Point"` | `PointSchema` |
+
+Go registers the basic types and slices of them itself, but not maps or other composites: the Go side must call `gob.Register(map[string]int{})` before it can decode one. The decoder returns interface values unwrapped (`42n`, `['a', 'b']`), so re-encoding a decoded non-struct interface value takes a `GobInterface` again.
+
 ---
 
 ## Codecs: time.Time and uuid.UUID
@@ -582,7 +611,7 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&p)
 
 - **Integers default to `bigint`.** Convert with `Number(x)` when you know the value is safe (≤ `Number.MAX_SAFE_INTEGER`).
 - **`time.Time` loses offset and sub-millisecond precision** through `TimeCodec`. Decode without it (the `GobEncoded` keeps every bit) or register a custom codec for nanosecond or offset fidelity.
-- **`interface{}` encoding requires type registration** (`encoder.register(goName, schema)`) with the fully-qualified Go name. Decoding is always self-describing and requires no registration; registering a decode-side factory is optional, and accepts either the qualified or the unqualified name.
+- **`interface{}` encoding needs the Go type's name.** Register a struct's schema (`encoder.register(goName, schema)`) with the fully-qualified Go name, or wrap any value in a `GobInterface(goName, type, value)`. Decoding is always self-describing and requires no registration; registering a decode-side factory is optional, and accepts either the qualified or the unqualified name. Decoded interface values come back unwrapped, so re-encoding a non-struct one takes a `GobInterface`.
 - **No async API in v1.** Use `decoder.feed()` inside a chunk loop for streaming over WebSockets or Node streams.
 - **Array length not preserved.** `[3]int` decodes to `bigint[]` of length 3; re-encode with `ArrayOf(GOB_INT, 3)` to restore wire fidelity.
 - **Map ordering is non-deterministic** in Go. Byte-level comparison of map-containing gob streams is unreliable — decode and compare structurally.

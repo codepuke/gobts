@@ -28,6 +28,42 @@ Two details are easy to get wrong here:
   that first holds it. A second definition makes Go's decoder fail with
   "duplicate type received", so the encoder remembers what it has sent.
 
+### Values other than structs
+
+A registered schema covers structs. An interface can hold any value, though,
+and Go sends ints, strings, slices and maps there too. To encode one, wrap it
+in a `GobInterface` with its Go name and its gob type:
+
+```ts
+import { encode, GobInterface, Schema, SliceOf, GOB_INT, GOB_STRING, GOB_INTERFACE } from 'gobts';
+
+const Box = new Schema('Box', { Value: GOB_INTERFACE });
+encode({ Value: new GobInterface('int', GOB_INT, 42n) }, { schema: Box });
+encode({ Value: new GobInterface('[]string', SliceOf(GOB_STRING), ['a', 'b']) }, { schema: Box });
+```
+
+`GobInterface` takes structs too (`new GobInterface('main.Point', PointSchema,
+{ X: 3n, Y: 4n })`), with no registration. Encoded on its own, it is a
+top-level interface value, which is what Go's `enc.Encode(&x)` writes for `x`
+of type `any`.
+
+The name is Go's `reflect.Type.String()`:
+
+| Go value | Go name | gob type |
+|---|---|---|
+| `int`, `int64`, `uint` | `"int"`, `"int64"`, `"uint"` | `GOB_INT`, `GOB_INT`, `GOB_UINT` |
+| `float64`, `bool`, `string` | `"float64"`, `"bool"`, `"string"` | `GOB_FLOAT`, `GOB_BOOL`, `GOB_STRING` |
+| `[]byte` | `"[]uint8"` | `GOB_BYTES` |
+| `[]int`, `[]string` | `"[]int"`, `"[]string"` | `SliceOf(GOB_INT)`, `SliceOf(GOB_STRING)` |
+| `map[string]int` | `"map[string]int"` | `MapOf(GOB_STRING, GOB_INT)` |
+| `main.Point` | `"main.Point"` | `PointSchema` |
+
+Go registers the basic types and slices of them on its own, but not maps or
+other composites: the Go reader must call `gob.Register(map[string]int{})`
+before it can decode one. The decoder hands interface values back unwrapped
+(`42n`, `['a', 'b']`), so re-encoding a decoded one takes a `GobInterface`
+again.
+
 ### Nested interfaces
 
 An interface can hold a struct that holds another interface, and the inner

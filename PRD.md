@@ -377,6 +377,25 @@ export class GobEncoded {
 
 The encoder writes a `GobEncoded` verbatim, as its kind, bypassing codecs, at the top level and in fields, so every decoded marshaler value re-encodes to its own bytes. A codec that meets well-formed bytes its type cannot represent (a `time.Time` outside a `Date`'s range) returns `KEEP_ENCODED`, and the decoder returns a `GobEncoded` instead.
 
+### GobInterface
+
+```ts
+/**
+ * A value for an interface{} position, with the Go name its type is
+ * registered under (reflect.Type.String(): "int", "[]int", "map[string]int",
+ * "main.Point") and its gob type. Encoded on its own, it is a top-level
+ * interface value (type ID 8), as Go's Encode(&x) with x of type any writes.
+ */
+export class GobInterface {
+  constructor(goName: string, type: GobFieldType, value: unknown);
+  readonly goName: string;
+  readonly type: GobFieldType;
+  readonly value: unknown;
+}
+```
+
+The encoder writes the name, sends the definitions the type needs (inside the value, as Go does), then the concrete value: a struct's fields directly, anything else as a singleton (a zero delta, then the value, sent even when zero). A `GobObject` whose type is registered with `encoder.register()` still works for structs. Go pre-registers the basic types and slices of them, not maps: a Go reader must `gob.Register(map[string]int{})`. The decoder returns interface values unwrapped.
+
 ### Type Inference: `InferSchema<S>`
 
 Because TS types are erased at runtime, we can't derive types from a class like `[GobStruct]` does in C#. The equivalent is a type-level helper that walks a `Schema`'s field types and produces the corresponding TS type. This makes round-trips type-safe at compile time without runtime cost.

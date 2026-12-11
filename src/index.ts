@@ -3,6 +3,7 @@
 export {
   Complex,
   GobEncoded,
+  GobInterface,
   GobObject,
   KEEP_ENCODED,
   Schema,

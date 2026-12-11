@@ -355,6 +355,14 @@ func run(testName string, data []byte) {
 		}
 		writeOK(v)
 
+	case "iface_any_stream":
+		v, err := decodeAll[interface{}](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		writeOK(v)
+
 	case "iface_slice_stream":
 		v, err := decodeAll[[]interface{}](data)
 		if err != nil {
@@ -478,6 +486,10 @@ func main() {
 	gob.Register(Inner{})
 	gob.Register(Deep{})
 	gob.Register(Bag{})
+	// Go registers the basic types and slices of them itself, but not maps,
+	// nor slices of anything else.
+	gob.Register(map[string]int{})
+	gob.Register([]interface{}{})
 
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, "usage: go_verify <test_name>")
