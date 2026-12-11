@@ -181,3 +181,33 @@ describe('go_verify: GobInterface', () => {
     expect(result).toEqual([42, ['a'], { k: 2 }, { X: 5 }, { J: { J: { X: 6 } } }]);
   });
 });
+
+// map[any]int{nil: 1, "a": 2}: a nil interface is a valid map key in Go. It
+// decodes to a null key, and a null key encodes as a nil interface.
+describe('nil interface map keys', () => {
+  const { gobBytes, expected } = loadTestdata('map_nil_key');
+  const entries = (expected as { entries: Array<{ key: string | null; value: number }> }).entries;
+
+  test('decode: the nil key is null', () => {
+    const m = decode<Map<unknown, bigint>>(gobBytes);
+    expect([...m]).toEqual(entries.map(e => [e.key, BigInt(e.value)]));
+    expect(m.get(null)).toBe(1n);
+  });
+
+  test('round trip: null stays a nil key', () => {
+    const m = new Map<unknown, bigint>([[null, 1n], [new GobInterface('string', GOB_STRING, 'a'), 2n]]);
+    const back = decode<Map<unknown, bigint>>(encode(m, { keyType: GOB_INTERFACE, elemType: GOB_INT }));
+    expect([...back]).toEqual([[null, 1n], ['a', 2n]]);
+  });
+
+  maybeTest('TS → Go, from a Map built here and from the decoded Go map', async () => {
+    const want = entries;
+    const built = new Map<unknown, bigint>([[null, 1n], [new GobInterface('string', GOB_STRING, 'a'), 2n]]);
+    expect(await runGoVerify('map_any_int', encode(built, { keyType: GOB_INTERFACE, elemType: GOB_INT }))).toEqual(want);
+
+    // Decoded interface keys come back unwrapped; wrap the string again.
+    const decoded = decode<Map<unknown, bigint>>(gobBytes);
+    const rewrapped = new Map([...decoded].map(([k, v]) => [typeof k === 'string' ? new GobInterface('string', GOB_STRING, k) : k, v]));
+    expect(await runGoVerify('map_any_int', encode(rewrapped, { keyType: GOB_INTERFACE, elemType: GOB_INT }))).toEqual(want);
+  });
+});

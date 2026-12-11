@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"time"
 
 	"github.com/google/uuid"
@@ -451,6 +452,26 @@ func run(testName string, data []byte) {
 		for k, val := range v {
 			entries = append(entries, map[string]interface{}{"key": k, "value": val})
 		}
+		writeOK(entries)
+
+	// --- map[any]int, as a list of entries, the nil key first ---
+	case "map_any_int":
+		v, err := decode[map[interface{}]int](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		entries := []map[string]interface{}{}
+		for k, val := range v {
+			entries = append(entries, map[string]interface{}{"key": k, "value": val})
+		}
+		sort.Slice(entries, func(i, j int) bool {
+			ki, kj := entries[i]["key"], entries[j]["key"]
+			if ki == nil || kj == nil {
+				return ki == nil && kj != nil
+			}
+			return fmt.Sprint(ki) < fmt.Sprint(kj)
+		})
 		writeOK(entries)
 
 	// --- Marshaler fields, decoded until EOF ---

@@ -518,6 +518,13 @@ func main() {
 		Tree{Label: "root", Kids: []Tree{{Label: "x"}, {Label: "y", Kids: []Tree{{Label: "z"}}}}},
 	})
 
+	// --- A nil interface as a map key ---
+	// Written with the nil key first (count 2, nil, value 1, then the "a"
+	// key's interface name).
+	genSorted(dir, "map_nil_key",
+		map[interface{}]int{nil: 1, "a": 2}, []string{"\x02\x00\x02\x06string"},
+		M{"type": "map_nil_key", "entries": []M{{"key": nil, "value": 1}, {"key": "a", "value": 2}}})
+
 	fmt.Println("Done generating test data.")
 }
 

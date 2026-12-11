@@ -382,6 +382,8 @@ The name is Go's `reflect.Type.String()`:
 
 Go registers the basic types and slices of them itself, but not maps or other composites: the Go side must call `gob.Register(map[string]int{})` before it can decode one. The decoder returns interface values unwrapped (`42n`, `['a', 'b']`), so re-encoding a decoded non-struct interface value takes a `GobInterface` again.
 
+A nil interface is `null` both ways, map keys included: Go's `map[any]int{nil: 1, "a": 2}` decodes to a `Map` whose `get(null)` is `1n`, and a `null` key encodes as a nil interface.
+
 ---
 
 ## Codecs: time.Time and uuid.UUID

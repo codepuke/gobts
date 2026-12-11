@@ -64,6 +64,10 @@ before it can decode one. The decoder hands interface values back unwrapped
 (`42n`, `['a', 'b']`), so re-encoding a decoded one takes a `GobInterface`
 again.
 
+A nil interface is `null` in both directions, map keys included: Go's
+`map[any]int{nil: 1, "a": 2}` decodes to a `Map` whose `get(null)` is `1n`, and
+a `null` key encodes as a nil interface.
+
 ### Nested interfaces
 
 An interface can hold a struct that holds another interface, and the inner

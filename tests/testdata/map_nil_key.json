@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "key": null,
+      "value": 1
+    },
+    {
+      "key": "a",
+      "value": 2
+    }
+  ],
+  "type": "map_nil_key"
+}
