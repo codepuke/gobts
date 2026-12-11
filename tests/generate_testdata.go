@@ -237,8 +237,11 @@ func main() {
 
 	// --- Maps ---
 
-	gen(dir, "map_string_int",
-		func(e *gob.Encoder) { must(e.Encode(map[string]int{"one": 1, "two": 2})) },
+	// A map's entries come out in Go's randomized iteration order, so the
+	// two-entry maps are re-encoded until their entries are in key order:
+	// otherwise every run would rewrite the fixture.
+	genSorted(dir, "map_string_int",
+		map[string]int{"one": 1, "two": 2}, []string{"one", "two"},
 		M{
 			"type":      "map",
 			"key_type":  "string",
@@ -248,8 +251,8 @@ func main() {
 
 	// map[int]string: JSON object keys are always strings, so the TypeScript test
 	// must convert them back to int. The "key_type" field signals this.
-	gen(dir, "map_int_string",
-		func(e *gob.Encoder) { must(e.Encode(map[int]string{1: "one", 2: "two"})) },
+	genSorted(dir, "map_int_string",
+		map[int]string{1: "one", 2: "two"}, []string{"one", "two"},
 		M{
 			"type":      "map",
 			"key_type":  "int",
@@ -466,9 +469,70 @@ func gen(dir, name string, encode func(*gob.Encoder), sidecar interface{}) {
 	var buf bytes.Buffer
 	enc := gob.NewEncoder(&buf)
 	encode(enc)
+	writeFixture(dir, name, buf.Bytes(), sidecar)
+}
 
+// genSorted writes the encoding of the map m whose value message holds the
+// byte strings inOrder in that order. gob writes map entries in Go's
+// randomized iteration order and offers no way to sort them, so m is encoded
+// until an attempt comes out in the wanted order, which makes the fixture
+// deterministic. inOrder names a byte string unique to each entry (its key,
+// or its value), searched for in the value message only, after the type
+// definitions.
+func genSorted(dir, name string, m interface{}, inOrder []string, sidecar interface{}) {
+	for attempt := 0; attempt < 1000; attempt++ {
+		var buf bytes.Buffer
+		must(gob.NewEncoder(&buf).Encode(m))
+		if inOrderIn(lastMessage(buf.Bytes()), inOrder) {
+			writeFixture(dir, name, buf.Bytes(), sidecar)
+			return
+		}
+	}
+	log.Fatalf("%s: no encoding in key order in 1000 attempts", name)
+}
+
+// lastMessage returns the body of the last message of a gob stream.
+func lastMessage(stream []byte) []byte {
+	var body []byte
+	for len(stream) > 0 {
+		n, w := gobUint(stream)
+		body = stream[w : w+int(n)]
+		stream = stream[w+int(n):]
+	}
+	return body
+}
+
+// gobUint decodes the gob unsigned integer at the start of b and returns it
+// with the number of bytes it took.
+func gobUint(b []byte) (uint64, int) {
+	if b[0] < 0x80 {
+		return uint64(b[0]), 1
+	}
+	n := int(-int8(b[0]))
+	var v uint64
+	for _, c := range b[1 : 1+n] {
+		v = v<<8 | uint64(c)
+	}
+	return v, 1 + n
+}
+
+// inOrderIn reports whether each of subs occurs in b, after the one before it.
+func inOrderIn(b []byte, subs []string) bool {
+	at := 0
+	for _, s := range subs {
+		i := bytes.Index(b[at:], []byte(s))
+		if i < 0 {
+			return false
+		}
+		at += i + len(s)
+	}
+	return true
+}
+
+// writeFixture writes a fixture's .gob bytes and its .json sidecar.
+func writeFixture(dir, name string, data []byte, sidecar interface{}) {
 	gobPath := filepath.Join(dir, name+".gob")
-	if err := os.WriteFile(gobPath, buf.Bytes(), 0644); err != nil {
+	if err := os.WriteFile(gobPath, data, 0644); err != nil {
 		log.Fatalf("write %s: %v", gobPath, err)
 	}
 

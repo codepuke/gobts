@@ -21,6 +21,10 @@ export const STRUCT_TYPE = 20;
 export const FIELD_TYPE = 21;
 export const FIELD_TYPE_SLICE = 22;
 export const MAP_TYPE = 23;
+// The first type ID this encoder assigns. Go's own firstUserId is 64, and a
+// fresh Go process gives its first user type 64; starting at 65, as pygob and
+// gobdotnet do, is harmless (IDs are per-stream labels) and keeps byte-level
+// tests stable.
 export const FIRST_USER_ID = 65;
 
 // ---------------------------------------------------------------------------

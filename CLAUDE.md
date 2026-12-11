@@ -93,7 +93,7 @@ Bugs here are silent and expensive. Every change that touches encoding or decodi
 - **Zero-valued fields are omitted on the wire** and pre-populated with zero values on decode.
 - **Floats are byte-reversed IEEE 754** then encoded as unsigned int. This is for trailing-zero compression.
 - **Top-level non-struct values are singleton-wrapped:** `0x00 value`. The `0x00` precedes the value.
-- **User type IDs start at 65.** Go's pre-decrement allocates the first type as 64; we match Go's stated constant for determinism.
+- **User type IDs start at 65.** Go's `firstUserId` is 64, and a fresh Go process gives its first user type ID 64. Our encoder starts at 65, as pygob and gobdotnet do: harmless, since IDs are per-stream labels, and fixed so byte-level tests stay stable. The decoder accepts definitions from 64 up.
 - **Interface inline type defs end on a positive type ID**, not EOF and not `0x00`. The positive int IS the concrete value's type ID.
 - **An interface value can span messages.** A type definition flushes the buffer being filled: at the top level it ends the message and the value — and the rest of the enclosing struct — continues in the next message; inside another interface's value it becomes a delimited chunk, and the decoder skips the uint length that follows it. Decoder and encoder both use one cursor/writer stack per value, ported from encoding/gob (`decodeTypeSequence`, `encodeInterface`). The `iface_*` fixtures pin it.
 - **Interface concrete values have an inner `uint N` byte-count wrapper**, but it is advisory: with a nested interface it covers only the first chunk. Decode in place; never slice `N` bytes.

@@ -151,7 +151,7 @@ STRUCT_TYPE=20, FIELD_TYPE=21, FIELD_TYPE_SLICE=22, MAP_TYPE=23
 User types: FIRST_USER_ID = 65
 ```
 
-Go pre-decrements before assigning, so the first type in a fresh Go process gets ID 64. The TS encoder starts at 65 (matching Go's stated constant) for test determinism — identical to pygob and gobdotnet.
+Go's `firstUserId` is 64, and the first user type in a fresh Go process gets ID 64. The TS encoder starts at 65, identical to pygob and gobdotnet. The choice is harmless (type IDs are labels scoped to one stream, and any ID from 64 up decodes in Go) and keeps byte-level tests stable.
 
 ### Wire Type Structures
 
@@ -938,7 +938,7 @@ The 8 bytes of the float64 representation are reversed before encoding as a uint
 
 ### 7. User Type IDs Start at 65
 
-Matches Go's stated constant. Byte-level comparison against Go-generated `.gob` files for non-scalar types is unreliable because Go's in-process type registry accumulates IDs across encoders. Use `go_verify` instead.
+Go's `firstUserId` is 64, and Go gives its first user type ID 64; this encoder starts one higher, as the sister ports do. The value is harmless (IDs are per-stream labels) and fixed so byte-level tests stay stable. Byte-level comparison against Go-generated `.gob` files for non-scalar types is unreliable because Go's in-process type registry accumulates IDs across encoders. Use `go_verify` instead.
 
 ### 8. Type Definition Idempotency
 

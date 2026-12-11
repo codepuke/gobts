@@ -543,6 +543,7 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&p)
 - **No async API in v1.** Use `decoder.feed()` inside a chunk loop for streaming over WebSockets or Node streams.
 - **Array length not preserved.** `[3]int` decodes to `bigint[]` of length 3; re-encode with `ArrayOf(GOB_INT, 3)` to restore wire fidelity.
 - **Map ordering is non-deterministic** in Go. Byte-level comparison of map-containing gob streams is unreliable — decode and compare structurally.
+- **Distinct Go map keys can collapse.** A decoded `Map` compares keys with SameValueZero, so keys Go keeps apart but JavaScript sees as equal become one entry, the last one read winning: `int(1)`, `int64(1)` and `uint(1)` in a `map[any]T` all decode to `1n`, and every NaN key in a `map[float64]T` decodes to the same `NaN`. Struct and array keys decode to fresh objects and never collapse, but `get()` cannot find them by value: iterate instead.
 - **No recursive schemas.** A `Schema` cannot refer to itself, so a self-referential struct cannot be encoded. Decoding one from Go works.
 - **Decoded nesting is capped** at `DecodeOptions.maxDepth` levels (default `DEFAULT_MAX_DEPTH` = 1,000); deeper values throw `GobDecodeError`. A self-referential Go type lets a hostile stream nest one level per byte. Node's default stack holds about 1,500 levels of the deepest shape, so raise the limit only with a bigger stack.
 - **Messages are capped at 1 GiB** (`MAX_MESSAGE_SIZE`). Counts and lengths from the wire never size an allocation on their own.

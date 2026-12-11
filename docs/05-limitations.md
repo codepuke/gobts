@@ -19,6 +19,13 @@ title: Limitations and Performance
   3; re-encode with `ArrayOf(GOB_INT, 3)` to restore wire fidelity.
 - **Map ordering is non-deterministic**, so byte-level comparison of
   map-containing streams is unreliable. Compare decoded values.
+- **Distinct Go map keys can collapse.** A decoded map is a JavaScript `Map`,
+  which compares keys with SameValueZero, so keys Go keeps apart but JavaScript
+  sees as equal become one entry, and the last one read wins. In a `map[any]T`,
+  `int(1)`, `int64(1)` and `uint(1)` all decode to `1n`. In a `map[float64]T`,
+  every NaN key (each unequal to the others in Go) decodes to the same `NaN`.
+  Struct and array keys decode to fresh objects, so they never collapse, but
+  `get()` cannot find them by value: iterate the map instead.
 - **No recursive schemas.** A `Schema` cannot refer to itself, so a
   self-referential struct cannot be encoded. Decoding one from Go works.
 - **Decoded nesting is capped.** A self-referential Go type (`type S []S`, or a
