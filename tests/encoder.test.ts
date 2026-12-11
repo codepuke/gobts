@@ -467,7 +467,7 @@ describe('type inference', () => {
     const enc = new GobEncoder();
     enc.encode([true, false]);
     const dec = new GobDecoder(enc.bytes());
-    expect(dec.decode()).toEqual([true, false]);
+    expect(dec.decode<boolean[]>()).toEqual([true, false]);
   });
 
   test('infers float element type', () => {
@@ -482,7 +482,7 @@ describe('type inference', () => {
     const enc = new GobEncoder();
     enc.encode(['hello', 'world']);
     const dec = new GobDecoder(enc.bytes());
-    expect(dec.decode()).toEqual(['hello', 'world']);
+    expect(dec.decode<string[]>()).toEqual(['hello', 'world']);
   });
 
   test('infers bytes element type', () => {
