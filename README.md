@@ -137,7 +137,30 @@ SliceOf(elem)               // []T
 ArrayOf(elem, length)       // [N]T
 MapOf(key, elem)            // map[K]V
 Marshaler(typeName, kind)   // GobEncoder / BinaryMarshaler / TextMarshaler field
+Schema.ref(() => S)         // *S, for a struct that contains itself
 ```
+
+### Recursive types
+
+A struct that contains itself (through a pointer, a slice or a map), or two that contain each other, use `Schema.ref()`, which looks the schema up when the encoder first needs it. The schema needs an explicit type, because TypeScript cannot infer a constant's type from an initializer that refers to it:
+
+```ts
+import { encode, Schema, GOB_INT, type FieldMap, type SchemaRef } from 'gobts';
+
+// type Node struct { V int; Next *Node }
+interface NodeFields extends FieldMap {
+  V: typeof GOB_INT;
+  Next: SchemaRef<Schema<NodeFields>>;
+}
+const NodeSchema: Schema<NodeFields> = new Schema('Node', {
+  V: GOB_INT,
+  Next: Schema.ref(() => NodeSchema),
+});
+
+encode({ V: 1n, Next: { V: 2n, Next: null } }, { schema: NodeSchema });
+```
+
+`InferSchema` types a ref field as the struct or `null`; `null` encodes as a nil pointer. Each recursive type is defined once in the stream, as Go does it.
 
 ---
 
@@ -564,7 +587,6 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&p)
 - **Array length not preserved.** `[3]int` decodes to `bigint[]` of length 3; re-encode with `ArrayOf(GOB_INT, 3)` to restore wire fidelity.
 - **Map ordering is non-deterministic** in Go. Byte-level comparison of map-containing gob streams is unreliable — decode and compare structurally.
 - **Distinct Go map keys can collapse.** A decoded `Map` compares keys with SameValueZero, so keys Go keeps apart but JavaScript sees as equal become one entry, the last one read winning: `int(1)`, `int64(1)` and `uint(1)` in a `map[any]T` all decode to `1n`, every NaN key in a `map[float64]T` decodes to the same `NaN`, and with `stringErrors: 'replace'` invalid UTF-8 keys can decode to the same string. Struct and array keys decode to fresh objects and never collapse, but `get()` cannot find them by value: iterate instead.
-- **No recursive schemas.** A `Schema` cannot refer to itself, so a self-referential struct cannot be encoded. Decoding one from Go works.
 - **Decoded nesting is capped** at `DecodeOptions.maxDepth` levels (default `DEFAULT_MAX_DEPTH` = 1,000); deeper values throw `GobDecodeError`. A self-referential Go type lets a hostile stream nest one level per byte. Node's default stack holds about 1,500 levels of the deepest shape, so raise the limit only with a bigger stack.
 - **Messages are capped at 1 GiB** (`MAX_MESSAGE_SIZE`). Counts and lengths from the wire never size an allocation on their own.
 - **Zero-filled struct fields are budgeted.** Every decoded struct holds all its declared fields, so a hostile wide definition followed by one-byte values could fill thousands of fields per byte. Each decoder fills at most 1,048,576 field slots plus 64 per byte of every message it reads, spending a struct's field count on each struct value; running out is a `GobDecodeError`. A constant, not an option. Only slices of wide, nearly all-zero structs come near it (several thousand all-zero 300-field structs).

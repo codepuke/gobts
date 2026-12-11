@@ -73,6 +73,25 @@ type Event struct {
 // Key mirrors the map-key struct in generate_testdata.go.
 type Key struct{ A, B int }
 
+// Node, A/B and Tree are recursive: a linked list, two structs that refer
+// to each other, and a struct holding a slice of itself.
+type Node struct {
+	V    int
+	Next *Node
+}
+type A struct {
+	Name string
+	B    *B
+}
+type B struct {
+	N int
+	A *A
+}
+type Tree struct {
+	Label string
+	Kids  []Tree
+}
+
 // Leaf, Inner, Outer, Deep and Bag mirror the nested-interface types in
 // generate_testdata.go.
 type Leaf struct{ X int }
@@ -387,6 +406,31 @@ func run(testName string, data []byte) {
 			return
 		}
 		writeOK(map[string]string{"ID": v.ID.String()})
+
+	// --- Recursive types ---
+	case "linked_list":
+		v, err := decode[Node](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		writeOK(v)
+
+	case "mutual":
+		v, err := decode[A](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		writeOK(v)
+
+	case "tree":
+		v, err := decode[Tree](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		writeOK(v)
 
 	// --- A map keyed by a struct, as a list of entries ---
 	case "map_struct_key":

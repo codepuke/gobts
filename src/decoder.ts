@@ -4,7 +4,7 @@ import {
   Complex, GobEncoded, GobObject, KEEP_ENCODED, Schema,
   GOB_BOOL, GOB_INT, GOB_UINT, GOB_FLOAT, GOB_BYTES, GOB_STRING, GOB_COMPLEX, GOB_INTERFACE,
   ArrayOf, Marshaler, MapOf, SliceOf,
-  type FieldMap, type GobFieldType, type MarshalerKind, type StructField,
+  type FieldMap, type GobFieldType, type MarshalerKind,
 } from './types.ts';
 import {
   BOOL, INT, UINT, FLOAT, BYTES, STRING, COMPLEX, INTERFACE,
@@ -836,7 +836,7 @@ class WireSchemas {
       if (!this._building.has(id)) return this._schema(id);
       // A struct that refers to itself, directly or through other types: the
       // field reads the schema once it is built.
-      return lazyStruct(() => this._schema(id));
+      return Schema.ref(() => this._schema(id));
     }
     const marshaler = marshalerOf(wt);
     if (marshaler !== undefined) return Marshaler(marshaler[0], marshaler[1]);
@@ -852,14 +852,6 @@ class WireSchemas {
     this._building.delete(id);
     return ft;
   }
-}
-
-/** A struct field type whose schema is looked up when first used. */
-function lazyStruct(get: () => Schema): StructField {
-  return {
-    kind: 'struct',
-    get schema() { return get(); },
-  };
 }
 
 /**

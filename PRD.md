@@ -230,6 +230,14 @@ export class Schema<F extends FieldMap = FieldMap> {
   /** Derive a schema from a runtime prototype. Rarely needed — usually you build
    *  a Schema directly. Provided for symmetry with pygob/gobdotnet. */
   static from(name: string, fields: Record<string, GobFieldType>): Schema;
+  /**
+   * A field type for a struct defined later or containing itself (Go's
+   * `Next *Node`): `get` is called when the encoder first needs the schema.
+   * InferSchema types it as the struct or null. The encoder assigns a struct
+   * its type ID before describing its fields, so cycles terminate and each
+   * type is defined once.
+   */
+  static ref<S extends Schema>(get: () => S): SchemaRef<S>;
 }
 
 export type FieldMap = Record<string, GobFieldType>;

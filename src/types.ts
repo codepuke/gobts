@@ -95,6 +95,18 @@ export interface StructField {
   readonly schema: Schema;
 }
 
+/**
+ * A reference to a struct schema that is looked up when the encoder first
+ * needs it, made by `Schema.ref()`. It lets a schema refer to itself, or two
+ * schemas to each other. Like a Go pointer field, its value may be `null`,
+ * which the encoder omits (a nil pointer).
+ */
+export interface SchemaRef<S extends Schema = Schema> {
+  readonly kind: 'struct';
+  readonly ref: true;
+  readonly schema: S;
+}
+
 export interface MarshalerField {
   readonly kind: 'marshaler';
   readonly typeName: string;
@@ -122,6 +134,7 @@ export type GobFieldType =
   | MapField
   | ArrayField
   | StructField
+  | SchemaRef
   | MarshalerField
   | SemanticField<unknown>;
 
@@ -148,6 +161,31 @@ export class Schema<out F extends FieldMap = FieldMap> {
 
   static from<F extends FieldMap>(name: string, fields: F): Schema<F> {
     return new Schema(name, fields);
+  }
+
+  /**
+   * A field type referring to the schema `get` returns, called the first time
+   * the encoder needs it. Use it for a struct that contains itself, which Go
+   * spells with a pointer (`Next *Node`), or for two structs that contain
+   * each other:
+   *
+   * ```ts
+   * interface NodeFields extends FieldMap { V: typeof GOB_INT; Next: SchemaRef<Schema<NodeFields>> }
+   * const Node: Schema<NodeFields> = new Schema('Node', { V: GOB_INT, Next: Schema.ref(() => Node) });
+   * ```
+   *
+   * The explicit type is needed because TypeScript cannot infer the type of a
+   * constant from an initializer that refers to the constant itself.
+   */
+  static ref<S extends Schema>(get: () => S): SchemaRef<S> {
+    let schema: S | undefined;
+    return {
+      kind: 'struct',
+      ref: true,
+      get schema(): S {
+        return (schema ??= get());
+      },
+    };
   }
 }
 

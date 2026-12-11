@@ -30,6 +30,7 @@ exported as constants; composites come from factory functions.
 | `MapOf(key, elem)` | `map[K]V` |
 | `ArrayOf(elem, n)` | `[N]T` |
 | `Marshaler(name, kind)` | a `GobEncoder` / `BinaryMarshaler` / `TextMarshaler` type |
+| `Schema.ref(() => S)` | a struct that is defined later or contains itself, such as `*Node` |
 | `SemanticType({...})` | a named Go type over a wire primitive |
 
 ## Nested structs
@@ -39,6 +40,41 @@ wrapper. On the wire a nested struct field is unwrapped — raw delta-encoded
 bytes with no type definition and no byte-count prefix of its own.
 
 :::examples nested-struct
+
+## Recursive types
+
+A Go struct can contain itself through a pointer (`Next *Node`), a slice or a
+map, and two structs can contain each other. A schema cannot name itself in its
+own initializer, so such a field uses `Schema.ref()`, which looks the schema up
+when the encoder first needs it. TypeScript cannot infer the type of a constant
+whose initializer refers to it, so the schema needs an explicit type, built
+from an interface:
+
+```ts
+import { encode, Schema, GOB_INT, type FieldMap, type SchemaRef } from 'gobts';
+
+// type Node struct { V int; Next *Node }
+interface NodeFields extends FieldMap {
+  V: typeof GOB_INT;
+  Next: SchemaRef<Schema<NodeFields>>;
+}
+const NodeSchema: Schema<NodeFields> = new Schema('Node', {
+  V: GOB_INT,
+  Next: Schema.ref(() => NodeSchema),
+});
+
+const bytes = encode(
+  { V: 1n, Next: { V: 2n, Next: null } },
+  { schema: NodeSchema },
+);
+```
+
+`InferSchema` types a ref field as the struct or `null`, and `null` encodes as a
+nil pointer. A ref works anywhere a field type does, `SliceOf(Schema.ref(() =>
+TreeSchema))` included. The encoder gives each type its ID before describing its
+fields, so each recursive type is defined once, as Go defines it. A struct
+decoded from Go carries a schema whose recursive fields are refs too, so it
+re-encodes as it is.
 
 ## Deriving TypeScript types
 

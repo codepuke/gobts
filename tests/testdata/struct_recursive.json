@@ -1,0 +1,43 @@
+{
+  "type": "stream",
+  "values": [
+    {
+      "V": 1,
+      "Next": {
+        "V": 2,
+        "Next": {
+          "V": 3,
+          "Next": null
+        }
+      }
+    },
+    {
+      "Name": "a",
+      "B": {
+        "N": 1,
+        "A": {
+          "Name": "inner",
+          "B": null
+        }
+      }
+    },
+    {
+      "Label": "root",
+      "Kids": [
+        {
+          "Label": "x",
+          "Kids": null
+        },
+        {
+          "Label": "y",
+          "Kids": [
+            {
+              "Label": "z",
+              "Kids": null
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

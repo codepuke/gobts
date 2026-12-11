@@ -25,7 +25,7 @@ function stripMeta(v: unknown): unknown {
 // sidecar shape: tested in codecs.test.ts and marshalers.test.ts.
 const GOB_ENCODED_FIXTURES = new Set([
   'scalar_time', 'scalar_uuid', 'struct_with_uuid', 'struct_event', 'time_edges', 'map_struct_key',
-  'map_invalid_utf8',
+  'map_invalid_utf8', 'struct_recursive',
 ]);
 
 // ---------------------------------------------------------------------------

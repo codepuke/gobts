@@ -31,6 +31,7 @@ type InferPrimitive<T extends number> =
 export type InferField<F extends GobFieldType> =
   F extends PrimitiveField ? InferPrimitive<F['typeId']> :
   F extends Schema<infer FM extends FieldMap> ? { [K in keyof FM]: InferField<FM[K]> } :
+  F extends { kind: 'struct'; ref: true; schema: infer S extends Schema } ? InferSchema<S> | null :
   F extends { kind: 'struct'; schema: infer S extends Schema } ? InferSchema<S> :
   F extends SliceField ? Array<InferField<F['elem']>> :
   F extends MapField ? Map<InferField<F['key']>, InferField<F['elem']>> :

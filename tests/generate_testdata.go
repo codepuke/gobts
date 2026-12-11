@@ -63,6 +63,25 @@ type Event struct {
 	ID uuid.UUID
 }
 
+// Node, A/B and Tree are recursive: a linked list, two structs that refer
+// to each other, and a struct holding a slice of itself.
+type Node struct {
+	V    int
+	Next *Node
+}
+type A struct {
+	Name string
+	B    *B
+}
+type B struct {
+	N int
+	A *A
+}
+type Tree struct {
+	Label string
+	Kids  []Tree
+}
+
 // Key is first met as a map key, so gob sends its struct type with an empty
 // name.
 type Key struct{ A, B int }
@@ -491,6 +510,13 @@ func main() {
 	gen(dir, "string_bom",
 		func(e *gob.Encoder) { must(e.Encode("\ufeffbom")) },
 		M{"type": "string", "value": "\ufeffbom"})
+
+	// --- Recursive types ---
+	genStream(dir, "struct_recursive", []interface{}{
+		Node{V: 1, Next: &Node{V: 2, Next: &Node{V: 3}}},
+		A{Name: "a", B: &B{N: 1, A: &A{Name: "inner"}}},
+		Tree{Label: "root", Kids: []Tree{{Label: "x"}, {Label: "y", Kids: []Tree{{Label: "z"}}}}},
+	})
 
 	fmt.Println("Done generating test data.")
 }

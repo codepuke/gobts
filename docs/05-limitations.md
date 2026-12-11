@@ -34,8 +34,12 @@ title: Limitations and Performance
   string.
   Struct and array keys decode to fresh objects, so they never collapse, but
   `get()` cannot find them by value: iterate the map instead.
-- **No recursive schemas.** A `Schema` cannot refer to itself, so a
-  self-referential struct cannot be encoded. Decoding one from Go works.
+- **Recursive schemas need an explicit type.** `Schema.ref(() => Node)` lets a
+  schema refer to itself, but TypeScript cannot infer the type of a constant
+  whose initializer mentions it, so declare the fields as an interface (see
+  Schemas and Types). A type that contains itself only through slices, arrays
+  or maps, with no struct in the cycle (`type S []S`), decodes but has no
+  schema to re-encode it with.
 - **Decoded nesting is capped.** A self-referential Go type (`type S []S`, or a
   linked list through an interface) lets a stream nest one level per byte, so
   the decoder follows at most `maxDepth` levels (`DecodeOptions`, default

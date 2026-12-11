@@ -28,6 +28,7 @@ export type {
   MapField,
   ArrayField,
   StructField,
+  SchemaRef,
   MarshalerField,
   MarshalerKind,
   SemanticField,
