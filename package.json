@@ -24,32 +24,35 @@
   ],
   "files": [
     "dist",
-    "src"
+    "src",
+    "CHANGELOG.md"
   ],
   "exports": {
     ".": {
-      "import": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
     },
     "./codecs": {
-      "import": "./dist/codecs/index.js",
-      "types": "./dist/codecs/index.d.ts"
+      "types": "./dist/codecs/index.d.ts",
+      "import": "./dist/codecs/index.js"
     },
     "./codecs/time": {
-      "import": "./dist/codecs/time.js",
-      "types": "./dist/codecs/time.d.ts"
+      "types": "./dist/codecs/time.d.ts",
+      "import": "./dist/codecs/time.js"
     },
     "./codecs/uuid": {
-      "import": "./dist/codecs/uuid.js",
-      "types": "./dist/codecs/uuid.d.ts"
+      "types": "./dist/codecs/uuid.d.ts",
+      "import": "./dist/codecs/uuid.js"
     }
   },
   "scripts": {
     "build": "bunx tsc -p tsconfig.build.json",
+    "prepare": "tsc -p tsconfig.build.json",
     "test": "bun test",
     "typecheck": "bunx tsc --noEmit",
     "bench": "bun bench/index.bench.ts",
-    "prepublishOnly": "bun test && bun run build"
+    "prepublishOnly": "bun test && bun run build",
+    "testdata": "go -C tests run generate_testdata.go"
   },
   "devDependencies": {
     "@types/bun": "latest",

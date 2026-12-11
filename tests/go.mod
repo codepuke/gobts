@@ -1,4 +1,4 @@
-module github.com/codepuke/gobts
+module gobts/tests
 
 go 1.21
 

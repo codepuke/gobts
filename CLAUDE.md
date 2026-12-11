@@ -49,6 +49,7 @@ src/
 
 tests/
 ├── testdata/           # .gob + .json sidecars — copied from pygob, evolves here
+├── go.mod, go.sum      # The Go test tooling's own module (gobts/tests); the root is not a Go module
 ├── go_verify/main.go   # Copied from pygob, evolves here
 ├── generate_testdata.go # Copied from pygob, evolves here
 ├── fixtures.ts         # Testdata loader, go_verify subprocess helper
@@ -138,8 +139,8 @@ bun test tests/decoder.test.ts          # one file
 bun test --reporter=verbose             # verbose
 bunx tsc --noEmit                       # type-check only
 bun bench/index.bench.ts                # run benchmarks
-go run tests/generate_testdata.go       # regenerate fixtures
-echo "" | go run ./tests/go_verify struct_simple   # manual verifier check
+go -C tests run generate_testdata.go    # regenerate fixtures (deterministic)
+go -C tests run ./go_verify struct_simple < tests/testdata/struct_simple.gob   # manual verifier check
 ```
 
 Run `go_verify` tests early and often during encoder work. They catch symmetric bugs that TS-only round-trips will happily pass.

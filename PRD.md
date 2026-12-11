@@ -66,7 +66,7 @@ gobts/
 │   ├── go_verify/
 │   │   └── main.go         # Copied from pygob at project start, evolves separately
 │   ├── generate_testdata.go # Copied from pygob at project start, evolves separately
-│   ├── go.mod
+│   ├── go.mod, go.sum   # Module gobts/tests: the Go tooling only; the repository root is not a Go module
 │   ├── fixtures.ts         # Testdata loader, go_verify subprocess helper
 │   ├── codec.test.ts       # Low-level encode+decode: uint, int, float, bool, string, bytes
 │   ├── wire.test.ts        # Wire type structure decoding

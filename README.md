@@ -33,11 +33,20 @@ Full wire-format compatibility: byte streams produced by Go's encoder decode cor
 
 ## Installation
 
+gobts is not published to the npm registry. Install the tarball attached to the GitHub release:
+
 ```sh
-bun add gobts          # Bun
-npm install gobts       # npm
-pnpm add gobts          # pnpm
+npm install https://github.com/codepuke/gobts/releases/download/v0.1.0/gobts-0.1.0.tgz
+bun add https://github.com/codepuke/gobts/releases/download/v0.1.0/gobts-0.1.0.tgz
 ```
+
+Or let npm build it from the tagged source (its `prepare` script compiles `dist/`):
+
+```sh
+npm install github:codepuke/gobts#v0.1.0
+```
+
+Do not `npm install gobts`: a package of that name on the registry, if there is one, is not this library.
 
 ---
 
@@ -658,7 +667,7 @@ bun test tests/decoder.test.ts    # one file
 bunx tsc --noEmit                 # type-check only
 bun run build                     # compile to dist/ for npm publishing
 bun bench/index.bench.ts          # benchmarks
-go run tests/generate_testdata.go # regenerate Go fixtures (requires Go)
+go -C tests run generate_testdata.go  # regenerate Go fixtures (requires Go)
 ```
 
 Tests include four validation layers:

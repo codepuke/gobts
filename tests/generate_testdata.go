@@ -1,5 +1,8 @@
 // Package main generates gob test fixtures for the gobts test suite.
-// Run from the project root with: go run tests/generate_testdata.go
+// Run from the project root with: go -C tests run generate_testdata.go
+// (or: cd tests && go run generate_testdata.go). The Go test tooling is its
+// own module under tests/, so the repository root is not a Go module and its
+// tags are not Go module versions.
 package main
 
 import (
@@ -119,9 +122,9 @@ func main() {
 	gob.Register(Bag{})
 	gob.Register(map[string]int{})
 
-	dir := filepath.Join("tests", "testdata")
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		log.Fatalf("mkdir %s: %v", dir, err)
+	dir := "testdata"
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		log.Fatalf("no %s directory here: run from tests/ (go -C tests run generate_testdata.go)", dir)
 	}
 
 	// --- Scalar booleans ---

@@ -14,10 +14,23 @@ Bun 1.1+, Deno via npm specifiers, and modern browsers. It is ESM only.
 
 ## Installation
 
+`gobts` is not published to the npm registry. Install the tarball attached to
+the GitHub release, with npm or Bun:
+
 ```sh
-bun add gobts
-# or: npm install gobts
+npm install https://github.com/codepuke/gobts/releases/download/v0.1.0/gobts-0.1.0.tgz
+bun add https://github.com/codepuke/gobts/releases/download/v0.1.0/gobts-0.1.0.tgz
 ```
+
+Or let npm build it from the tagged source, which its `prepare` script
+compiles:
+
+```sh
+npm install github:codepuke/gobts#v0.1.0
+```
+
+Do not `npm install gobts`: a package of that name on the registry, if there is
+one, is not this library.
 
 ## Encoding a value
 
