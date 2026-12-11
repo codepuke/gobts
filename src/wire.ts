@@ -1,4 +1,5 @@
 import type { GobReader } from './codec.ts';
+import { GobDecodeError } from './errors.ts';
 
 // ---------------------------------------------------------------------------
 // Bootstrap type ID constants
@@ -76,18 +77,55 @@ export interface WireType {
 // Wire-type decoding
 // ---------------------------------------------------------------------------
 
+const INT32_MAX = 2n ** 31n - 1n;
+
+/**
+ * Read a type ID. Gob type IDs are int32; a value outside that range (or
+ * -2^31, whose negation is not an int32) is corrupt data, rejected here before
+ * it can be rounded by the conversion to `number`. Negative IDs are allowed:
+ * message framing uses them to mark type definitions.
+ */
+export function readTypeId(r: GobReader): number {
+  const v = r.readInt();
+  if (v > INT32_MAX || v < -INT32_MAX) {
+    throw new GobDecodeError(`type ID ${v} out of int32 range`);
+  }
+  return Number(v);
+}
+
+/** Read the ID of a type a definition refers to (field, element, key), which must be positive. */
+function readRefTypeId(r: GobReader, what: string): number {
+  const v = r.readInt();
+  if (v <= 0n || v > INT32_MAX) {
+    throw new GobDecodeError(`${what}: invalid type ID ${v}`);
+  }
+  return Number(v);
+}
+
+/**
+ * Read the next field number of a delta-encoded wire-type struct: `prev` plus
+ * the next delta, or -1 at the zero terminator. The delta is compared as a
+ * bigint, so a huge one cannot round or wrap to a valid index.
+ */
+function nextField(r: GobReader, prev: number, numFields: number, what: string): number {
+  const delta = r.readUInt();
+  if (delta === 0n) return -1;
+  if (delta > BigInt(numFields - 1 - prev)) {
+    throw new GobDecodeError(
+      `${what}: field index ${BigInt(prev) + delta} out of range (${numFields} fields)`,
+    );
+  }
+  return prev + Number(delta);
+}
+
 function decodeCommonType(r: GobReader): CommonType {
   let name = '';
   let id = 0;
-  let fieldNum = -1;
-  for (;;) {
-    const delta = Number(r.readUInt());
-    if (delta === 0) break;
-    fieldNum += delta;
-    if (fieldNum === 0) {
+  for (let f = nextField(r, -1, 2, 'CommonType'); f >= 0; f = nextField(r, f, 2, 'CommonType')) {
+    if (f === 0) {
       name = r.readString();
-    } else if (fieldNum === 1) {
-      id = Number(r.readInt());
+    } else {
+      id = readTypeId(r);
     }
   }
   return { name, id };
@@ -96,15 +134,11 @@ function decodeCommonType(r: GobReader): CommonType {
 function decodeFieldWireType(r: GobReader): FieldWireType {
   let name = '';
   let id = 0;
-  let fieldNum = -1;
-  for (;;) {
-    const delta = Number(r.readUInt());
-    if (delta === 0) break;
-    fieldNum += delta;
-    if (fieldNum === 0) {
+  for (let f = nextField(r, -1, 2, 'fieldType'); f >= 0; f = nextField(r, f, 2, 'fieldType')) {
+    if (f === 0) {
       name = r.readString();
-    } else if (fieldNum === 1) {
-      id = Number(r.readInt());
+    } else {
+      id = readRefTypeId(r, `field ${JSON.stringify(name)}`);
     }
   }
   return { name, id };
@@ -114,17 +148,17 @@ function decodeArrayWireType(r: GobReader): ArrayWireType {
   let common: CommonType = { name: '', id: 0 };
   let elem = 0;
   let len = 0;
-  let fieldNum = -1;
-  for (;;) {
-    const delta = Number(r.readUInt());
-    if (delta === 0) break;
-    fieldNum += delta;
-    if (fieldNum === 0) {
+  for (let f = nextField(r, -1, 3, 'arrayType'); f >= 0; f = nextField(r, f, 3, 'arrayType')) {
+    if (f === 0) {
       common = decodeCommonType(r);
-    } else if (fieldNum === 1) {
-      elem = Number(r.readInt());
-    } else if (fieldNum === 2) {
-      len = Number(r.readInt());
+    } else if (f === 1) {
+      elem = readRefTypeId(r, 'array element');
+    } else {
+      const v = r.readInt();
+      if (v < 0n || v > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw new GobDecodeError(`arrayType: invalid length ${v}`);
+      }
+      len = Number(v);
     }
   }
   return { common, elem, len };
@@ -133,15 +167,11 @@ function decodeArrayWireType(r: GobReader): ArrayWireType {
 function decodeSliceWireType(r: GobReader): SliceWireType {
   let common: CommonType = { name: '', id: 0 };
   let elem = 0;
-  let fieldNum = -1;
-  for (;;) {
-    const delta = Number(r.readUInt());
-    if (delta === 0) break;
-    fieldNum += delta;
-    if (fieldNum === 0) {
+  for (let f = nextField(r, -1, 2, 'sliceType'); f >= 0; f = nextField(r, f, 2, 'sliceType')) {
+    if (f === 0) {
       common = decodeCommonType(r);
-    } else if (fieldNum === 1) {
-      elem = Number(r.readInt());
+    } else {
+      elem = readRefTypeId(r, 'slice element');
     }
   }
   return { common, elem };
@@ -150,17 +180,18 @@ function decodeSliceWireType(r: GobReader): SliceWireType {
 function decodeStructWireType(r: GobReader): StructWireType {
   let common: CommonType = { name: '', id: 0 };
   let fields: FieldWireType[] = [];
-  let fieldNum = -1;
-  for (;;) {
-    const delta = Number(r.readUInt());
-    if (delta === 0) break;
-    fieldNum += delta;
-    if (fieldNum === 0) {
+  for (let f = nextField(r, -1, 2, 'structType'); f >= 0; f = nextField(r, f, 2, 'structType')) {
+    if (f === 0) {
       common = decodeCommonType(r);
-    } else if (fieldNum === 1) {
-      const count = Number(r.readUInt());
+    } else {
+      const count = r.readUInt();
+      // Every field record takes at least one byte, so a count beyond the
+      // bytes left is corrupt; checking first keeps a lying count cheap.
+      if (count > BigInt(r.remaining)) {
+        throw new GobDecodeError(`structType: ${count} fields declared, ${r.remaining} bytes left`);
+      }
       fields = [];
-      for (let i = 0; i < count; i++) {
+      for (let i = 0, n = Number(count); i < n; i++) {
         fields.push(decodeFieldWireType(r));
       }
     }
@@ -172,17 +203,13 @@ function decodeMapWireType(r: GobReader): MapWireType {
   let common: CommonType = { name: '', id: 0 };
   let key = 0;
   let elem = 0;
-  let fieldNum = -1;
-  for (;;) {
-    const delta = Number(r.readUInt());
-    if (delta === 0) break;
-    fieldNum += delta;
-    if (fieldNum === 0) {
+  for (let f = nextField(r, -1, 3, 'mapType'); f >= 0; f = nextField(r, f, 3, 'mapType')) {
+    if (f === 0) {
       common = decodeCommonType(r);
-    } else if (fieldNum === 1) {
-      key = Number(r.readInt());
-    } else if (fieldNum === 2) {
-      elem = Number(r.readInt());
+    } else if (f === 1) {
+      key = readRefTypeId(r, 'map key');
+    } else {
+      elem = readRefTypeId(r, 'map element');
     }
   }
   return { common, key, elem };
@@ -190,14 +217,8 @@ function decodeMapWireType(r: GobReader): MapWireType {
 
 function decodeMarshalerWireType(r: GobReader): MarshalerWireType {
   let common: CommonType = { name: '', id: 0 };
-  let fieldNum = -1;
-  for (;;) {
-    const delta = Number(r.readUInt());
-    if (delta === 0) break;
-    fieldNum += delta;
-    if (fieldNum === 0) {
-      common = decodeCommonType(r);
-    }
+  for (let f = nextField(r, -1, 1, 'gobEncoderType'); f >= 0; f = nextField(r, f, 1, 'gobEncoderType')) {
+    common = decodeCommonType(r);
   }
   return { common };
 }
@@ -213,6 +234,10 @@ function decodeMarshalerWireType(r: GobReader): MarshalerWireType {
  * Since gob omits zero-value fields, the Name field is not transmitted and
  * the Id field arrives with delta=2 (skipping Name at index 0). This is
  * handled transparently inside decodeCommonType.
+ *
+ * Throws GobDecodeError on a field index past a struct's last field, a type ID
+ * outside int32 (or not positive where it names another type), or a
+ * definition that does not set exactly one variant.
  */
 export function decodeWireType(r: GobReader): WireType {
   let array: ArrayWireType | undefined;
@@ -223,26 +248,28 @@ export function decodeWireType(r: GobReader): WireType {
   let binaryMarshaler: MarshalerWireType | undefined;
   let textMarshaler: MarshalerWireType | undefined;
 
-  let fieldNum = -1;
-  for (;;) {
-    const delta = Number(r.readUInt());
-    if (delta === 0) break;
-    fieldNum += delta;
-    if (fieldNum === 0) {
+  let variants = 0;
+  for (let f = nextField(r, -1, 7, 'wireType'); f >= 0; f = nextField(r, f, 7, 'wireType')) {
+    variants++;
+    if (f === 0) {
       array = decodeArrayWireType(r);
-    } else if (fieldNum === 1) {
+    } else if (f === 1) {
       slice = decodeSliceWireType(r);
-    } else if (fieldNum === 2) {
+    } else if (f === 2) {
       struct = decodeStructWireType(r);
-    } else if (fieldNum === 3) {
+    } else if (f === 3) {
       map = decodeMapWireType(r);
-    } else if (fieldNum === 4) {
+    } else if (f === 4) {
       gobEncoder = decodeMarshalerWireType(r);
-    } else if (fieldNum === 5) {
+    } else if (f === 5) {
       binaryMarshaler = decodeMarshalerWireType(r);
-    } else if (fieldNum === 6) {
+    } else {
       textMarshaler = decodeMarshalerWireType(r);
     }
+  }
+  // encoding/gob always sets exactly one variant.
+  if (variants !== 1) {
+    throw new GobDecodeError(`wireType: ${variants} type variants set, want 1`);
   }
 
   const wt: WireType = {};
@@ -265,7 +292,7 @@ export function wireTypeId(wt: WireType): number {
   if (wt.gobEncoder) return wt.gobEncoder.common.id;
   if (wt.binaryMarshaler) return wt.binaryMarshaler.common.id;
   if (wt.textMarshaler) return wt.textMarshaler.common.id;
-  throw new Error('WireType has no variant set');
+  throw new GobDecodeError('WireType has no variant set');
 }
 
 /** Return the display name of a WireType (for error messages). */

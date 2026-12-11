@@ -1,4 +1,4 @@
-import { EndOfStreamError, GobEncodeError } from './errors.ts';
+import { EndOfStreamError, GobDecodeError, GobEncodeError } from './errors.ts';
 import { Complex } from './types.ts';
 
 // ---------------------------------------------------------------------------
@@ -138,7 +138,7 @@ export class GobWriter {
 // ---------------------------------------------------------------------------
 
 export class GobReader {
-  private readonly _buf: Uint8Array;
+  private _buf: Uint8Array;
   private _pos: number;
   private readonly _dec: TextDecoder;
 
@@ -154,9 +154,24 @@ export class GobReader {
     this._f64bytes = new Uint8Array(this._f64buf.buffer);
   }
 
+  /** Point the reader at a new buffer, positioned at its start. */
+  load(bytes: Uint8Array): void {
+    this._buf = bytes;
+    this._pos = 0;
+  }
+
+  /**
+   * Called when a read runs past the end of the buffer. Throws
+   * `EndOfStreamError`; a subclass reading a buffer that must hold the whole
+   * value (one gob message) overrides it to report corrupt data instead.
+   */
+  protected underflow(detail: string): never {
+    throw new EndOfStreamError(`unexpected end of gob stream ${detail}`);
+  }
+
   private _readByte(): number {
     if (this._pos >= this._buf.length) {
-      throw new EndOfStreamError('unexpected end of gob stream reading byte');
+      this.underflow('reading byte');
     }
     return this._buf[this._pos++]!;
   }
@@ -168,8 +183,12 @@ export class GobReader {
     }
     // Header byte: 256 - byteCount → byteCount = 256 - first.
     const byteCount = 256 - first;
+    // A uint64 needs at most 8 bytes; encoding/gob rejects longer encodings.
+    if (byteCount > 8) {
+      throw new GobDecodeError(`invalid uint encoding: ${byteCount}-byte value exceeds 64 bits`);
+    }
     if (this._pos + byteCount > this._buf.length) {
-      throw new EndOfStreamError('unexpected end of gob stream reading uint');
+      this.underflow('reading uint');
     }
     let value = 0n;
     for (let i = 0; i < byteCount; i++) {
@@ -224,7 +243,7 @@ export class GobReader {
 
   readRaw(n: number): Uint8Array {
     if (this._pos + n > this._buf.length) {
-      throw new EndOfStreamError(`unexpected end of gob stream: need ${n} bytes, have ${this._buf.length - this._pos}`);
+      this.underflow(`reading ${n} bytes, have ${this._buf.length - this._pos}`);
     }
     const view = this._buf.subarray(this._pos, this._pos + n);
     this._pos += n;

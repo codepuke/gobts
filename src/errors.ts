@@ -25,3 +25,21 @@ export class EndOfStreamError extends GobError {
     this.name = 'EndOfStreamError';
   }
 }
+
+/**
+ * The buffer ends partway through a value: inside a message, or between the
+ * messages of a value that spans several (an interface value whose concrete
+ * type is new to the stream continues in a later message). A clean end of
+ * stream, exactly between two values, is `EndOfStreamError` instead.
+ *
+ * For a complete stream this means it was truncated. When the decoder is fed
+ * incrementally it can also mean the rest has not arrived yet: the decoder
+ * rolls back to the start of the value, so the same call succeeds once
+ * `feed()` has supplied the missing bytes.
+ */
+export class UnexpectedEndOfStreamError extends GobDecodeError {
+  constructor(message = 'unexpected end of gob stream') {
+    super(message);
+    this.name = 'UnexpectedEndOfStreamError';
+  }
+}

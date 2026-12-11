@@ -1,12 +1,12 @@
-import { GobReader, GobWriter } from './codec.ts';
-import { EndOfStreamError, GobDecodeError } from './errors.ts';
+import { GobReader } from './codec.ts';
+import { EndOfStreamError, GobDecodeError, UnexpectedEndOfStreamError } from './errors.ts';
 import { Complex, GobEncoded, GobObject } from './types.ts';
 import {
   BOOL, INT, UINT, FLOAT, BYTES, STRING, COMPLEX, INTERFACE,
   WIRE_TYPE, ARRAY_TYPE, COMMON_TYPE, SLICE_TYPE, STRUCT_TYPE,
   FIELD_TYPE, FIELD_TYPE_SLICE, MAP_TYPE,
   type StructWireType, type WireType,
-  decodeWireType,
+  decodeWireType, readTypeId,
 } from './wire.ts';
 
 // ---------------------------------------------------------------------------
@@ -24,7 +24,38 @@ export type CodecMap = Record<string, Codec<unknown>>;
 export interface DecodeOptions {
   codecs?: CodecMap;
   registry?: Map<string, (fields: Record<string, unknown>) => unknown>;
+  /**
+   * Deepest nesting of values the decoder follows before rejecting the
+   * stream with `GobDecodeError`. A self-referential type (`type S []S`, or a
+   * linked list through an interface) lets a hostile stream nest one level
+   * per byte. Defaults to `DEFAULT_MAX_DEPTH`.
+   */
+  maxDepth?: number;
 }
+
+/**
+ * Default `DecodeOptions.maxDepth`. Chosen to stay well inside the default
+ * JavaScript stack of Node, Bun and browsers for the most stack-hungry shape
+ * (a linked list through interface values).
+ */
+export const DEFAULT_MAX_DEPTH = 1000;
+
+/**
+ * Largest message the decoder accepts, in bytes. A declared length at or past
+ * it is rejected as corrupt before anything is buffered for it. encoding/gob's
+ * own limit is larger (8 GiB on 64-bit), but no JavaScript runtime holds a
+ * message that size in one `Uint8Array`.
+ */
+export const MAX_MESSAGE_SIZE = 1 << 30;
+
+// Lowest type ID a stream may define (encoding/gob's firstUserId): IDs below it
+// are reserved for gob's built-in types.
+const FIRST_DEFINABLE_TYPE_ID = 64;
+
+// encoding/gob rejects longer concrete type names in interface values.
+const MAX_INTERFACE_NAME = 1024;
+
+const EMPTY = new Uint8Array(0);
 
 // Bootstrap type IDs that are always in the registry as null.
 const BOOTSTRAP_IDS = new Set([
@@ -33,13 +64,48 @@ const BOOTSTRAP_IDS = new Set([
   FIELD_TYPE, FIELD_TYPE_SLICE, MAP_TYPE,
 ]);
 
+/**
+ * The cursor over the current message. Every value read from a message must
+ * lie inside it, so running off the end is corrupt data, not end of stream.
+ */
+class MessageReader extends GobReader {
+  protected override underflow(detail: string): never {
+    throw new GobDecodeError(`corrupt message: it ends early, ${detail}`);
+  }
+}
+
+/** True for the error a JavaScript engine throws when the call stack overflows. */
+function isStackOverflow(e: unknown): boolean {
+  // V8 and JavaScriptCore throw RangeError; SpiderMonkey throws InternalError.
+  return (
+    e instanceof Error &&
+    (e.name === 'RangeError' || e.name === 'InternalError') &&
+    /call stack|too much recursion/i.test(e.message)
+  );
+}
+
 // ---------------------------------------------------------------------------
 // GobDecoder
 // ---------------------------------------------------------------------------
 
 export class GobDecoder {
   private _buf: Uint8Array;
+  // Start of the first message of the next value. Only a successful decode()
+  // (or a corrupt one, which skips what it read) moves it.
   private _pos: number;
+  // Where the next message of the value being decoded starts.
+  private _next: number;
+  // The current message. One reader serves the whole value: an interface value
+  // can continue in a later message, and the code decoding the enclosing
+  // value must then carry on in that message too, as encoding/gob does.
+  private readonly _msg: MessageReader;
+  private readonly _text: TextDecoder;
+  private _depth: number;
+  private readonly _maxDepth: number;
+  // Type IDs registered by the decode() in progress, removed again if the
+  // value turns out to be incomplete so that a retry after feed() can re-read
+  // their definitions.
+  private _defined: number[];
   private readonly _typeRegistry: Map<number, WireType | null>;
   private readonly _codecRegistry: Map<string, Codec<unknown>>;
   private readonly _factory: Map<string, (fields: Record<string, unknown>) => unknown>;
@@ -47,6 +113,17 @@ export class GobDecoder {
   constructor(bytes: Uint8Array = new Uint8Array(0), options?: DecodeOptions) {
     this._buf = bytes;
     this._pos = 0;
+    this._next = 0;
+    this._msg = new MessageReader(EMPTY);
+    this._text = new TextDecoder();
+    this._depth = 0;
+    this._defined = [];
+
+    const maxDepth = options?.maxDepth ?? DEFAULT_MAX_DEPTH;
+    if (!Number.isInteger(maxDepth) || maxDepth < 1) {
+      throw new RangeError(`maxDepth must be a positive integer, got ${maxDepth}`);
+    }
+    this._maxDepth = maxDepth;
 
     // Pre-populate bootstrap type IDs as null.
     this._typeRegistry = new Map();
@@ -82,23 +159,66 @@ export class GobDecoder {
     }
   }
 
-  /** Decode the next complete value. Throws EndOfStreamError if exhausted. */
+  /**
+   * Decode the next complete value.
+   *
+   * Throws `EndOfStreamError` when the buffer ends cleanly between values,
+   * and `UnexpectedEndOfStreamError` when it ends partway through one; in
+   * that case nothing is consumed, so the call can be repeated after
+   * `feed()`. Throws `GobDecodeError` on corrupt data.
+   */
   decode<T = unknown>(): T {
-    return this._readUntilValue() as T;
+    const start = this._pos;
+    this._next = start;
+    this._depth = 0;
+    this._defined = [];
+    this._msg.load(EMPTY);
+    try {
+      const typeId = this._typeSequence(false);
+      const value = this._decodeTopLevel(typeId);
+      // Bytes left in the message after the value are ignored, as encoding/gob does.
+      this._pos = this._next;
+      return value as T;
+    } catch (e) {
+      if (e instanceof UnexpectedEndOfStreamError) {
+        for (const id of this._defined) this._typeRegistry.delete(id);
+        this._pos = start;
+        throw e;
+      }
+      // Corrupt data: skip the messages read, as encoding/gob does. (After a
+      // clean end of stream nothing was read.)
+      this._pos = this._next;
+      if (isStackOverflow(e)) {
+        throw new GobDecodeError(
+          `value nesting exhausted the JavaScript call stack; lower DecodeOptions.maxDepth (now ${this._maxDepth})`,
+        );
+      }
+      throw e;
+    } finally {
+      this._msg.load(EMPTY);
+      this._defined = [];
+    }
   }
 
-  /** Attempt to decode; returns { ok: false } at end of stream. */
+  /**
+   * Attempt to decode; returns `{ ok: false }` when no complete value is
+   * buffered — at a clean end of stream, or partway through a value whose
+   * remaining bytes have not been fed yet. `hasMore()` tells the two apart.
+   */
   tryDecode<T = unknown>(): { ok: true; value: T } | { ok: false } {
     if (!this.hasMore()) return { ok: false };
     try {
       return { ok: true, value: this.decode<T>() };
     } catch (e) {
-      if (e instanceof EndOfStreamError) return { ok: false };
+      if (e instanceof EndOfStreamError || e instanceof UnexpectedEndOfStreamError) return { ok: false };
       throw e;
     }
   }
 
-  /** True if the buffer has unread bytes. */
+  /**
+   * True if the buffer has unread bytes. After `tryDecode()` returns
+   * `{ ok: false }`, true means the buffer ends partway through a value.
+   */
   hasMore(): boolean {
     return this._pos < this._buf.length;
   }
@@ -129,133 +249,171 @@ export class GobDecoder {
   // Private: message framing
   // ---------------------------------------------------------------------------
 
-  /** Read the next value, skipping type-definition messages. */
-  private _readUntilValue(): unknown {
-    for (;;) {
-      const { typeId, payload } = this._readMessage();
-      if (typeId < 0) {
-        // Type definition: register the WireType.
-        const actualId = -typeId;
-        const r = new GobReader(payload);
-        const wt = decodeWireType(r);
-        this._typeRegistry.set(actualId, wt);
-      } else {
-        return this._decodeValue(typeId, payload);
+  /**
+   * Load the next message of the stream into the message reader. Returns
+   * false if the buffer ends exactly here; throws UnexpectedEndOfStreamError
+   * if it ends inside the message.
+   */
+  private _recvMessage(): boolean {
+    const buf = this._buf;
+    let p = this._next;
+    if (p >= buf.length) return false;
+
+    // The length prefix is a gob uint, read straight from the stream buffer.
+    const first = buf[p++]!;
+    let len: number;
+    if (first < 0x80) {
+      len = first;
+    } else {
+      const n = 256 - first;
+      if (n > 8) {
+        throw new GobDecodeError(`corrupt message length: ${n}-byte uint exceeds 64 bits`);
       }
+      if (p + n > buf.length) {
+        throw new UnexpectedEndOfStreamError('gob stream ends inside a message length');
+      }
+      let v = 0n;
+      for (let i = 0; i < n; i++) v = (v << 8n) | BigInt(buf[p++]!);
+      if (v >= BigInt(MAX_MESSAGE_SIZE)) {
+        throw new GobDecodeError(`message length ${v} exceeds the ${MAX_MESSAGE_SIZE}-byte limit`);
+      }
+      len = Number(v);
+    }
+    if (len > buf.length - p) {
+      throw new UnexpectedEndOfStreamError(
+        `gob stream ends inside a message: ${len} bytes declared, ${buf.length - p} buffered`,
+      );
+    }
+    this._msg.load(buf.subarray(p, p + len));
+    this._next = p + len;
+    return true;
+  }
+
+  /**
+   * Read type definitions until a value's type ID, and return that ID.
+   * Mirrors encoding/gob's decodeTypeSequence:
+   *
+   * - When the current message is used up, the sequence continues in the next
+   *   one. At the top level every definition is a message of its own; an
+   *   interface value whose concrete type is new continues, after the
+   *   definitions, in a later message.
+   * - Inside an interface value (`inInterface`), a definition can instead be
+   *   followed by more of the same message: the uint length of the next
+   *   delimited chunk, which is skipped. At the top level that is an error.
+   */
+  private _typeSequence(inInterface: boolean): number {
+    let first = true;
+    for (;;) {
+      if (this._msg.eof() && !this._recvMessage()) {
+        if (first && !inInterface) throw new EndOfStreamError();
+        throw new UnexpectedEndOfStreamError(
+          inInterface
+            ? 'gob stream ends before the rest of an interface value'
+            : 'gob stream ends after a type definition, before the value that needs it',
+        );
+      }
+      const id = readTypeId(this._msg);
+      if (id >= 0) return id;
+      this._recvType(-id);
+      if (!this._msg.eof()) {
+        if (!inInterface) {
+          throw new GobDecodeError(`extra data after the definition of type ID ${-id}`);
+        }
+        this._msg.readUInt();
+      }
+      first = false;
     }
   }
 
-  /** Read one framed message from the buffer. Returns { typeId, payload }. */
-  private _readMessage(): { typeId: number; payload: Uint8Array } {
-    if (this._pos >= this._buf.length) {
-      throw new EndOfStreamError();
+  /** Read a type definition for `id` from the message reader and register it. */
+  private _recvType(id: number): void {
+    if (id < FIRST_DEFINABLE_TYPE_ID) {
+      throw new GobDecodeError(`type definition for reserved type ID ${id}`);
     }
-
-    // Save position so we can restore on partial read.
-    const savedPos = this._pos;
-
-    const outerReader = new GobReader(this._buf, this._pos);
-    let msgLen: number;
-    try {
-      msgLen = Number(outerReader.readUInt());
-    } catch (e) {
-      this._pos = savedPos;
-      throw e instanceof EndOfStreamError ? e : new GobDecodeError(`failed to read message length: ${e}`);
+    if (this._typeRegistry.has(id)) {
+      throw new GobDecodeError(`duplicate definition of type ID ${id}`);
     }
-
-    const newPos = outerReader.position + msgLen;
-    if (newPos > this._buf.length) {
-      this._pos = savedPos;
-      throw new EndOfStreamError('truncated message: not enough bytes');
-    }
-
-    const msgBytes = this._buf.subarray(outerReader.position, newPos);
-    this._pos = newPos;
-
-    const msgReader = new GobReader(msgBytes);
-    const typeId = Number(msgReader.readInt());
-    const payload = msgBytes.subarray(msgReader.position);
-
-    return { typeId, payload };
+    const wt = decodeWireType(this._msg);
+    this._typeRegistry.set(id, wt);
+    this._defined.push(id);
   }
 
   // ---------------------------------------------------------------------------
   // Private: value dispatch
   // ---------------------------------------------------------------------------
 
-  private _decodeValue(typeId: number, payload: Uint8Array): unknown {
-    // Bootstrap scalar types: stripped of 0x00 singleton wrapper.
-    if (typeId === BOOL) return this._unwrapScalar(payload, r => r.readBool());
-    if (typeId === INT)  return this._unwrapScalar(payload, r => r.readInt());
-    if (typeId === UINT) return this._unwrapScalar(payload, r => r.readUInt());
-    if (typeId === FLOAT) return this._unwrapScalar(payload, r => r.readFloat());
-    if (typeId === BYTES) return this._unwrapScalar(payload, r => r.readBytes());
-    if (typeId === STRING) return this._unwrapScalar(payload, r => r.readString());
-    if (typeId === COMPLEX) return this._unwrapScalar(payload, r => r.readComplex());
-
+  /**
+   * Decode a value as encoding/gob sends it on its own: the value of a
+   * message, or the concrete value of an interface. A struct's field deltas
+   * start at once; any other value follows a zero "singleton" delta.
+   */
+  private _decodeTopLevel(typeId: number, qualifiedName?: string): unknown {
+    // Built-in IDs are in the registry (as null), so undefined means never defined.
     const wt = this._typeRegistry.get(typeId);
     if (wt === undefined) {
-      throw new GobDecodeError(`unknown type ID ${typeId}`);
+      throw new GobDecodeError(`value of undefined type ID ${typeId}`);
     }
-    if (wt === null) {
-      throw new GobDecodeError(`bootstrap type ID ${typeId} used in unexpected context`);
+    if (wt?.struct !== undefined) {
+      return this._decodeStruct(wt.struct, qualifiedName);
     }
-
-    if (wt.struct !== undefined) {
-      const r = new GobReader(payload);
-      return this._decodeStruct(wt.struct, r);
+    const delta = this._msg.readUInt();
+    if (delta !== 0n) {
+      throw new GobDecodeError(`corrupt data: field delta ${delta} for a singleton value, want 0`);
     }
-
-    // Collections and marshalers: strip 0x00 singleton wrapper.
-    if (payload.length === 0 || payload[0] !== 0x00) {
-      throw new GobDecodeError(`type ${typeId}: missing 0x00 singleton wrapper`);
-    }
-    const r = new GobReader(payload.subarray(1));
-
-    if (wt.slice !== undefined) return this._decodeList(wt.slice.elem, r);
-    if (wt.array !== undefined) return this._decodeList(wt.array.elem, r);
-    if (wt.map !== undefined)   return this._decodeMap(wt.map.key, wt.map.elem, r);
-    if (wt.gobEncoder !== undefined || wt.binaryMarshaler !== undefined || wt.textMarshaler !== undefined) {
-      const typeName = this._marshalerName(wt);
-      const len = Number(r.readUInt());
-      const data = r.readRaw(len).slice();
-      return this._applyCodec(typeName, data);
-    }
-
-    throw new GobDecodeError(`type ${typeId}: unsupported wire type variant`);
+    return this._decodeValue(typeId);
   }
 
-  /** Decode a value within a struct field (no singleton wrapper). */
-  private _decodeField(typeId: number, r: GobReader): unknown {
-    if (typeId === BOOL)    return r.readBool();
-    if (typeId === INT)     return r.readInt();
-    if (typeId === UINT)    return r.readUInt();
-    if (typeId === FLOAT)   return r.readFloat();
-    if (typeId === BYTES)   return r.readBytes();
-    if (typeId === STRING)  return r.readString();
-    if (typeId === COMPLEX) return r.readComplex();
-    if (typeId === INTERFACE) return this._decodeInterface(r);
-
-    const wt = this._typeRegistry.get(typeId);
-    if (wt === undefined) {
-      throw new GobDecodeError(`unknown field type ID ${typeId}`);
-    }
-    if (wt === null) {
-      throw new GobDecodeError(`bootstrap type ID ${typeId} not valid as field type`);
-    }
-
-    if (wt.struct !== undefined)  return this._decodeStruct(wt.struct, r);
-    if (wt.slice !== undefined)   return this._decodeList(wt.slice.elem, r);
-    if (wt.array !== undefined)   return this._decodeList(wt.array.elem, r);
-    if (wt.map !== undefined)     return this._decodeMap(wt.map.key, wt.map.elem, r);
-    if (wt.gobEncoder !== undefined || wt.binaryMarshaler !== undefined || wt.textMarshaler !== undefined) {
-      const typeName = this._marshalerName(wt);
-      const len = Number(r.readUInt());
-      const data = r.readRaw(len).slice();
-      return this._applyCodec(typeName, data);
+  /**
+   * Decode a value of the given type: a field, an element, a key, or a
+   * singleton's body. Every nested value passes through here, so this is where
+   * nesting depth is counted. (One function rather than a counting wrapper
+   * around a dispatcher: each frame per level costs stack depth.)
+   */
+  private _decodeValue(typeId: number): unknown {
+    const r = this._msg;
+    switch (typeId) {
+      case BOOL: return r.readBool();
+      case INT: return r.readInt();
+      case UINT: return r.readUInt();
+      case FLOAT: return r.readFloat();
+      case BYTES: return r.readBytes();
+      case STRING: return r.readString();
+      case COMPLEX: return r.readComplex();
     }
 
-    throw new GobDecodeError(`field type ${typeId}: unsupported wire type variant`);
+    if (this._depth >= this._maxDepth) {
+      throw new GobDecodeError(`value nesting exceeds ${this._maxDepth} levels`);
+    }
+    // No try/finally: an error abandons the whole value, and decode() resets
+    // the depth.
+    this._depth++;
+    let v: unknown;
+    if (typeId === INTERFACE) {
+      v = this._decodeInterface();
+    } else {
+      const wt = this._typeRegistry.get(typeId);
+      if (wt === undefined) {
+        throw new GobDecodeError(`unknown type ID ${typeId}`);
+      }
+      if (wt === null) {
+        throw new GobDecodeError(`bootstrap type ID ${typeId} not valid as a value type`);
+      }
+      if (wt.struct !== undefined) {
+        v = this._decodeStruct(wt.struct);
+      } else if (wt.slice !== undefined) {
+        v = this._decodeList(wt.slice.elem, -1);
+      } else if (wt.array !== undefined) {
+        v = this._decodeList(wt.array.elem, wt.array.len);
+      } else if (wt.map !== undefined) {
+        v = this._decodeMap(wt.map.key, wt.map.elem);
+      } else if (wt.gobEncoder !== undefined || wt.binaryMarshaler !== undefined || wt.textMarshaler !== undefined) {
+        v = this._applyCodec(this._marshalerName(wt), r.readBytes());
+      } else {
+        throw new GobDecodeError(`type ID ${typeId}: unsupported wire type variant`);
+      }
+    }
+    this._depth--;
+    return v;
   }
 
   // ---------------------------------------------------------------------------
@@ -263,7 +421,7 @@ export class GobDecoder {
   // ---------------------------------------------------------------------------
 
   /**
-   * Decode a struct payload.
+   * Decode a struct's field deltas and values.
    *
    * `qualifiedName` is supplied only when the struct arrived as the concrete
    * value of an interface field, where the wire carries two different names:
@@ -275,7 +433,6 @@ export class GobDecoder {
    */
   private _decodeStruct(
     structT: StructWireType,
-    r: GobReader,
     qualifiedName?: string,
   ): GobObject | unknown {
     // Pre-populate all fields with their zero values.
@@ -284,24 +441,23 @@ export class GobDecoder {
       fields[f.name] = this._zeroValue(f.id);
     }
 
+    const r = this._msg;
+    const numFields = structT.fields.length;
     let fieldNum = -1;
-    for (;;) {
-      let delta: number;
-      try {
-        delta = Number(r.readUInt());
-      } catch (e) {
-        if (e instanceof EndOfStreamError) break;
-        throw e;
-      }
-      if (delta === 0) break;
-      fieldNum += delta;
-      if (fieldNum >= structT.fields.length) {
+    // A zero delta ends the struct; so does the end of the message, as in
+    // encoding/gob.
+    while (!r.eof()) {
+      const delta = r.readUInt();
+      if (delta === 0n) break;
+      // Compared as a bigint: a huge delta must not round or wrap into range.
+      if (delta > BigInt(numFields - 1 - fieldNum)) {
         throw new GobDecodeError(
-          `field index ${fieldNum} out of range for struct "${structT.common.name}" (${structT.fields.length} fields)`
+          `field index ${BigInt(fieldNum) + delta} out of range for struct "${structT.common.name}" (${numFields} fields)`,
         );
       }
+      fieldNum += Number(delta);
       const fieldDef = structT.fields[fieldNum]!;
-      fields[fieldDef.name] = this._decodeField(fieldDef.id, r);
+      fields[fieldDef.name] = this._decodeValue(fieldDef.id);
     }
 
     const typeName = structT.common.name;
@@ -318,23 +474,42 @@ export class GobDecoder {
 
   // ---------------------------------------------------------------------------
   // Private: collection decoding
+  //
+  // Element counts come off the wire and are not trusted: nothing is
+  // allocated up front, and since every element takes at least one byte, an
+  // element that would start at the end of the message is corrupt data. That
+  // bounds the work by the bytes actually present. The count is not checked
+  // against the message size up front: a slice of interfaces can continue in
+  // a later message.
   // ---------------------------------------------------------------------------
 
-  private _decodeList(elemTypeId: number, r: GobReader): unknown[] {
-    const count = Number(r.readUInt());
-    const result: unknown[] = new Array(count);
-    for (let i = 0; i < count; i++) {
-      result[i] = this._decodeField(elemTypeId, r);
+  /** Decode a slice (`arrayLen` -1) or an array, whose count must equal its type's length. */
+  private _decodeList(elemTypeId: number, arrayLen: number): unknown[] {
+    const r = this._msg;
+    const count = r.readUInt();
+    if (arrayLen >= 0 && count !== BigInt(arrayLen)) {
+      throw new GobDecodeError(`array of ${count} elements, its type has ${arrayLen}`);
+    }
+    const result: unknown[] = [];
+    for (let i = 0, n = Number(count); i < n; i++) {
+      if (r.eof()) {
+        throw new GobDecodeError(`corrupt message: it ends after ${i} of ${count} elements`);
+      }
+      result.push(this._decodeValue(elemTypeId));
     }
     return result;
   }
 
-  private _decodeMap(keyTypeId: number, elemTypeId: number, r: GobReader): Map<unknown, unknown> {
-    const count = Number(r.readUInt());
+  private _decodeMap(keyTypeId: number, elemTypeId: number): Map<unknown, unknown> {
+    const r = this._msg;
+    const count = r.readUInt();
     const result = new Map<unknown, unknown>();
-    for (let i = 0; i < count; i++) {
-      const key = this._decodeField(keyTypeId, r);
-      const val = this._decodeField(elemTypeId, r);
+    for (let i = 0, n = Number(count); i < n; i++) {
+      if (r.eof()) {
+        throw new GobDecodeError(`corrupt message: it ends after ${i} of ${count} map entries`);
+      }
+      const key = this._decodeValue(keyTypeId);
+      const val = this._decodeValue(elemTypeId);
       result.set(key, val);
     }
     return result;
@@ -344,72 +519,36 @@ export class GobDecoder {
   // Private: interface decoding
   // ---------------------------------------------------------------------------
 
-  private _decodeInterface(r: GobReader): unknown {
-    const typeName = r.readString();
-    if (typeName === '') return null;
+  /**
+   * Decode an interface value: the concrete type's registered name (empty for
+   * nil), the definitions of any types the stream has not sent yet, the
+   * concrete type ID, a byte count, and the concrete value.
+   *
+   * The concrete value is decoded in place on the shared message reader, as
+   * encoding/gob does. The byte count is advisory and ignored: when the
+   * concrete value holds a nested interface whose type is new, the encoder
+   * writes that type's definition inside this value, splitting it into
+   * several delimited chunks, and the count covers only the first. Afterwards
+   * the reader may be in a later message than the one this value began in;
+   * the enclosing value carries on from there.
+   */
+  private _decodeInterface(): unknown {
+    const r = this._msg;
+    const nameLen = r.readUInt();
+    if (nameLen === 0n) return null;
+    if (nameLen > BigInt(MAX_INTERFACE_NAME)) {
+      throw new GobDecodeError(`interface type name of ${nameLen} bytes exceeds the ${MAX_INTERFACE_NAME}-byte limit`);
+    }
+    const typeName = this._text.decode(r.readRaw(Number(nameLen)));
 
-    // Consume inline type definitions until EOF of this reader.
-    // Each def: negative signed int (typeId) + wireType bytes.
-    // Terminates on raw_id === 0 OR EOF.
-    for (;;) {
-      let rawId: bigint;
-      try {
-        rawId = r.readInt();
-      } catch (e) {
-        if (e instanceof EndOfStreamError) break;
-        throw e;
-      }
-      if (rawId === 0n) break;
-      if (rawId < 0n) {
-        const actualId = Number(-rawId);
-        const wt = decodeWireType(r);
-        this._typeRegistry.set(actualId, wt);
-      }
-    }
-
-    // The concrete value arrives as the next value message in the outer stream.
-    for (;;) {
-      const { typeId, payload } = this._readMessage();
-      if (typeId < 0) {
-        const r2 = new GobReader(payload);
-        const wt = decodeWireType(r2);
-        this._typeRegistry.set(-typeId, wt);
-      } else {
-        return this._decodeInterfaceConcrete(typeId, payload, typeName);
-      }
-    }
-  }
-
-  /** Decode an interface concrete value payload. It has an inner byte-count wrapper. */
-  private _decodeInterfaceConcrete(
-    typeId: number,
-    payload: Uint8Array,
-    qualifiedName?: string,
-  ): unknown {
-    const wt = this._typeRegistry.get(typeId);
-    if (wt === undefined) {
-      throw new GobDecodeError(`unknown type ID ${typeId} for interface concrete value`);
-    }
-    if (wt !== null && wt.struct !== undefined) {
-      const r = new GobReader(payload);
-      const byteCount = Number(r.readUInt());
-      const structBytes = r.readRaw(byteCount);
-      return this._decodeStruct(wt.struct, new GobReader(structBytes), qualifiedName);
-    }
-    // Non-struct: fall back to standard value decoding.
-    return this._decodeValue(typeId, payload);
+    const concreteId = this._typeSequence(true);
+    r.readUInt();
+    return this._decodeTopLevel(concreteId, typeName);
   }
 
   // ---------------------------------------------------------------------------
   // Private: helpers
   // ---------------------------------------------------------------------------
-
-  private _unwrapScalar<T>(payload: Uint8Array, fn: (r: GobReader) => T): T {
-    if (payload.length === 0 || payload[0] !== 0x00) {
-      throw new GobDecodeError('scalar value missing 0x00 singleton wrapper');
-    }
-    return fn(new GobReader(payload.subarray(1)));
-  }
 
   private _zeroValue(typeId: number): unknown {
     if (typeId === BOOL) return false;

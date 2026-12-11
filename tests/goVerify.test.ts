@@ -4,7 +4,7 @@ import { Marshaler } from '../src/types.ts';
 import { TimeCodec } from '../src/codecs/time.ts';
 import { UuidCodec } from '../src/codecs/uuid.ts';
 import {
-  goVerifyAvailable, runGoVerify,
+  goVerifyAvailable, runGoVerify, loadTestdata,
   nestedEncoder, OuterSchema, leaf, inner, deep, bag,
 } from './fixtures.ts';
 import { GobObject } from '../src/types.ts';
@@ -176,7 +176,7 @@ describe('go_verify: codecs', () => {
 // the enclosing one, and it re-sent the definition on every occurrence. Go
 // rejected every interface value it wrote ("EOF", "unknown type id or
 // corrupted data"). Each stream below decodes with encoding/gob to the same
-// JSON as the input values.
+// JSON as the Go-generated sidecar or the input values.
 describe('go_verify: interface values', () => {
   const GOB_INTERFACE = { kind: 'primitive' as const, typeId: 8 };
 
@@ -200,11 +200,7 @@ describe('go_verify: interface values', () => {
     enc.encode({ I: inner(leaf(2n)), Tail: 'b' }, { schema: OuterSchema });
     enc.encode({ I: null, Tail: 'c' }, { schema: OuterSchema });
     const result = await runGoVerify('iface_stream', enc.bytes());
-    expect(result).toEqual([
-      { I: { J: { X: 1 } }, Tail: 'a' },
-      { I: { J: { X: 2 } }, Tail: 'b' },
-      { I: null, Tail: 'c' },
-    ]);
+    expect(result).toEqual((loadTestdata('iface_nested').expected as { values: unknown[] }).values);
   });
 
   maybeTest('iface_nested_3level: three levels, new type one level down TS → Go', async () => {
@@ -213,11 +209,7 @@ describe('go_verify: interface values', () => {
     enc.encode({ I: inner(inner(leaf(4n))), Tail: 'y' }, { schema: OuterSchema });
     enc.encode({ I: inner(deep(leaf(5n))), Tail: 'z' }, { schema: OuterSchema });
     const result = await runGoVerify('iface_stream', enc.bytes());
-    expect(result).toEqual([
-      { I: { J: { J: { X: 3 } } }, Tail: 'x' },
-      { I: { J: { J: { X: 4 } } }, Tail: 'y' },
-      { I: { J: { M: { X: 5 } } }, Tail: 'z' },
-    ]);
+    expect(result).toEqual((loadTestdata('iface_nested_3level').expected as { values: unknown[] }).values);
   });
 
   maybeTest('interfaces in a slice and a map inside an interface TS → Go', async () => {
@@ -243,6 +235,6 @@ describe('go_verify: interface values', () => {
     enc.encode(leaves, { elemType: GOB_INTERFACE });
     enc.encode([inner(leaf(41n)), null], { elemType: GOB_INTERFACE });
     const result = await runGoVerify('iface_slice_stream', enc.bytes());
-    expect(result).toEqual([leaves.map((_, i) => ({ X: i })), [{ J: { X: 41 } }, null]]);
+    expect(result).toEqual((loadTestdata('iface_top_level_slice').expected as { values: unknown[] }).values);
   });
 });

@@ -1,7 +1,7 @@
 import { test, expect, describe } from 'bun:test';
 import { GobDecoder } from '../src/decoder.ts';
 import { GobObject, GobEncoded } from '../src/types.ts';
-import { GobDecodeError } from '../src/errors.ts';
+import { EndOfStreamError, GobDecodeError } from '../src/errors.ts';
 import { GobWriter } from '../src/codec.ts';
 import { TimeCodec } from '../src/codecs/time.ts';
 import { loadTestdata, TESTDATA_NAMES, normalize } from './fixtures.ts';
@@ -34,6 +34,17 @@ describe('decode Go fixtures', () => {
     test(`decodes ${name}`, () => {
       const { gobBytes, expected } = loadTestdata(name);
       const dec = new GobDecoder(gobBytes);
+
+      // A multi-value stream whose sidecar is the JSON of the Go values: every
+      // value decodes in order, and the stream then ends cleanly.
+      if ((expected as Record<string, unknown>)['type'] === 'stream') {
+        const values = (expected as { values: unknown[] }).values;
+        for (const want of values) {
+          expect(normalize(dec.decode())).toEqual(want);
+        }
+        expect(() => dec.decode()).toThrow(EndOfStreamError);
+        return;
+      }
 
       if (name === 'multi_message') {
         // Two values in one stream.

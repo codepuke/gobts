@@ -1,0 +1,34 @@
+{
+  "type": "stream",
+  "values": [
+    {
+      "I": 42,
+      "Tail": "int"
+    },
+    {
+      "I": "str",
+      "Tail": "string"
+    },
+    {
+      "I": 2.5,
+      "Tail": "float"
+    },
+    {
+      "I": true,
+      "Tail": "bool"
+    },
+    {
+      "I": [
+        1,
+        2
+      ],
+      "Tail": "slice"
+    },
+    {
+      "I": {
+        "a": 1
+      },
+      "Tail": "map"
+    }
+  ]
+}

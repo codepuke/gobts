@@ -35,7 +35,7 @@ export type {
 export { GobEncoder } from './encoder.ts';
 export type { EncodeOptions } from './encoder.ts';
 
-export { GobDecoder } from './decoder.ts';
+export { GobDecoder, DEFAULT_MAX_DEPTH, MAX_MESSAGE_SIZE } from './decoder.ts';
 export type { Codec, CodecMap, DecodeOptions } from './decoder.ts';
 
 export {
@@ -43,6 +43,7 @@ export {
   GobDecodeError,
   GobEncodeError,
   EndOfStreamError,
+  UnexpectedEndOfStreamError,
 } from './errors.ts';
 
 export type { InferField, InferSchema } from './infer.ts';

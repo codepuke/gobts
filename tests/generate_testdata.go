@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"time"
 
 	"github.com/google/uuid"
@@ -55,12 +56,38 @@ type HasUUID struct {
 	ID uuid.UUID
 }
 
+// Leaf, Inner and Outer reproduce the nested-interface shape: an interface
+// whose concrete value holds another interface whose concrete type the stream
+// has not defined yet. encoding/gob then writes the inner type definition
+// inside the outer interface's value, and Outer.Tail follows the interface in
+// a later message than the one the value started in.
+type Leaf struct{ X int }
+type Inner struct{ J interface{} }
+type Outer struct {
+	I    interface{}
+	Tail string
+}
+
+// Deep adds a third level of interface nesting.
+type Deep struct{ M interface{} }
+
+// Bag puts interfaces inside a slice and a map, inside an interface.
+type Bag struct {
+	Items  []interface{}
+	ByName map[string]interface{}
+}
+
 // M is a convenience alias for building JSON sidecar maps.
 type M = map[string]interface{}
 
 func main() {
 	// Register concrete types that may appear inside interface{} fields.
 	gob.Register(Point{})
+	gob.Register(Leaf{})
+	gob.Register(Inner{})
+	gob.Register(Deep{})
+	gob.Register(Bag{})
+	gob.Register(map[string]int{})
 
 	dir := filepath.Join("tests", "testdata")
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -332,7 +359,106 @@ func main() {
 			},
 		})
 
+	// --- Nested interfaces ---
+	// These streams hold several values each, so the second occurrence of
+	// every type (no type definitions left to send) is covered too. The
+	// sidecar is the JSON of the Go values themselves.
+
+	genStream(dir, "iface_nested", []interface{}{
+		Outer{I: Inner{J: Leaf{X: 1}}, Tail: "a"},
+		Outer{I: Inner{J: Leaf{X: 2}}, Tail: "b"},
+		Outer{Tail: "c"},
+	})
+
+	// Three levels; the third value reuses Inner but meets Deep for the first
+	// time one level down, so only Deep's definition is written inline.
+	genStream(dir, "iface_nested_3level", []interface{}{
+		Outer{I: Inner{J: Inner{J: Leaf{X: 3}}}, Tail: "x"},
+		Outer{I: Inner{J: Inner{J: Leaf{X: 4}}}, Tail: "y"},
+		Outer{I: Inner{J: Deep{M: Leaf{X: 5}}}, Tail: "z"},
+	})
+
+	// Interfaces inside a slice and a map inside an interface, mixing struct,
+	// scalar and nil concrete values. One map key keeps the bytes deterministic.
+	genStream(dir, "iface_nested_collections", []interface{}{
+		Outer{I: Bag{
+			Items:  []interface{}{Leaf{X: 1}, Inner{J: Leaf{X: 2}}, nil, "s", 7},
+			ByName: map[string]interface{}{"k": Deep{M: Leaf{X: 3}}},
+		}, Tail: "c"},
+		Outer{I: Bag{
+			Items:  []interface{}{Deep{M: Inner{J: Leaf{X: 4}}}},
+			ByName: map[string]interface{}{"q": Leaf{X: 5}},
+		}, Tail: "d"},
+	})
+
+	// Non-struct concrete values: builtin scalars need no definition, a slice
+	// and a map type are defined in the interface value.
+	genStream(dir, "iface_scalars", []interface{}{
+		Outer{I: 42, Tail: "int"},
+		Outer{I: "str", Tail: "string"},
+		Outer{I: 2.5, Tail: "float"},
+		Outer{I: true, Tail: "bool"},
+		Outer{I: []int{1, 2}, Tail: "slice"},
+		Outer{I: map[string]int{"a": 1}, Tail: "map"},
+	})
+
+	// A top-level slice of interfaces: the first element's type definition
+	// ends the first message, so the slice's 40 elements span two messages
+	// and the count exceeds the bytes left in the first one.
+	leaves := make([]interface{}, 40)
+	for i := range leaves {
+		leaves[i] = Leaf{X: i}
+	}
+	genStream(dir, "iface_top_level_slice", []interface{}{
+		leaves,
+		[]interface{}{Inner{J: Leaf{X: 41}}, nil},
+	})
+
+	// A top-level interface value: Encode(&v) with v of type interface{}
+	// sends the value with the interface type ID 8.
+	var topLeaf interface{} = Leaf{X: 5}
+	var topInner interface{} = Inner{J: Deep{M: Leaf{X: 6}}}
+	genStream(dir, "iface_top_level", []interface{}{&topLeaf, &topInner})
+
 	fmt.Println("Done generating test data.")
+}
+
+// genStream encodes values with one shared encoder, checks that encoding/gob
+// decodes each of them back unchanged, and writes the .gob with a sidecar of
+// the form {"type": "stream", "values": [...]}, where values is the JSON
+// encoding of the Go values.
+func genStream(dir, name string, values []interface{}) {
+	var buf bytes.Buffer
+	enc := gob.NewEncoder(&buf)
+	for _, v := range values {
+		must(enc.Encode(v))
+	}
+
+	dec := gob.NewDecoder(bytes.NewReader(buf.Bytes()))
+	for i, v := range values {
+		got := reflect.New(reflect.TypeOf(v))
+		if err := dec.Decode(got.Interface()); err != nil {
+			log.Fatalf("%s: stdlib decode of value %d: %v", name, i, err)
+		}
+		if !reflect.DeepEqual(got.Elem().Interface(), v) {
+			log.Fatalf("%s: value %d decoded as %#v, want %#v", name, i, got.Elem().Interface(), v)
+		}
+	}
+
+	gobPath := filepath.Join(dir, name+".gob")
+	if err := os.WriteFile(gobPath, buf.Bytes(), 0644); err != nil {
+		log.Fatalf("write %s: %v", gobPath, err)
+	}
+	jsonBytes, err := json.MarshalIndent(M{"type": "stream", "values": values}, "", "  ")
+	if err != nil {
+		log.Fatalf("marshal json for %s: %v", name, err)
+	}
+	jsonPath := filepath.Join(dir, name+".json")
+	if err := os.WriteFile(jsonPath, jsonBytes, 0644); err != nil {
+		log.Fatalf("write %s: %v", jsonPath, err)
+	}
+
+	fmt.Printf("  wrote %s (.gob + .json, %d values)\n", name, len(values))
 }
 
 // gen encodes a single gob value and writes both the .gob and .json sidecar.
