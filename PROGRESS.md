@@ -13,11 +13,11 @@ Working log for implementing `gobts`. Claude Code reads this at the start of eac
 
 ## Current state
 
-**Phase:** All phases complete ✅ — plus documentation-snippet integration (2026-08-20) and the wire-format fix port from the gobspect sweep (2026-12-11).
-**Last session:** 2026-12-11 (Session 5) — interface values on the wire (decoder and encoder), hostile-input hardening, truncation semantics. See Discovered work #7 and #8.
-**Branch:** main (4 commits, not pushed — the lead reviews and pushes)
+**Phase:** All phases complete ✅ — plus documentation-snippet integration (2026-08-20), the wire-format fix port from the gobspect sweep (2026-12-11) and the cross-port decisions D1-D10, prepared as v0.1.0 (2026-12-11).
+**Last session:** 2026-12-11 (Session 6): cross-port decisions D9, D7, D3, D1, D5, D2, D6, D10. See Discovered work #9 and #10.
+**Branch:** main (9 commits ahead of origin/main, not pushed, not tagged: the lead reviews, pushes, tags v0.1.0 and attaches the tarball)
 
-**Next session:** Decide the open items in Discovered work #8. Then performance (see bench/results/baseline.md) or v1 release prep.
+**Next session:** Release v0.1.0 (tag, GitHub release with the tarball built from 992d2b4 or later). Then the open items in Discovered work #10, or performance (see bench/results/baseline.md).
 
 ---
 
@@ -411,25 +411,88 @@ IDs outside int32 are rejected (Go truncates them). Kept from Go: bytes left
 in a message after its value are ignored, and a struct may end at the end of
 its message without a terminator.
 
-### 8. Open items found during the 2026-12-11 port (not done)
+### 8. Open items found during the 2026-12-11 port (resolved by #9)
 
-- **Zero-value pre-population amplifies.** `_decodeStruct` creates every
-  declared field's zero value for every struct value, so a definition with N
-  fields followed by a slice of one-byte struct values costs N allocations per
-  byte. Bounded by nothing but the definition's size. Lazy zero values would
-  change `GobObject.keys()`; needs a decision.
-- **Built-in codecs throw plain `Error`** (`TimeCodec`, `UuidCodec` on a wrong
-  length or version), so a hostile stream decoded with `DEFAULT_CODECS` raises a
-  non-library error. Probably `GobDecodeError`.
+- ~~**Zero-value pre-population amplifies.**~~ Resolved by D1 (3b19c2a): one
+  zero-value budget per decoder (1 Mi plus 64 per message byte, a struct's
+  declared field count per struct value) and a per-type zero template.
+- ~~**Built-in codecs throw plain `Error`.**~~ Resolved by D7 (adbfb14): they
+  throw `GobDecodeError`/`GobEncodeError`, and every codec error is wrapped
+  in one naming the marshaler type, with the original as `cause`.
 - ~~**Wire field names become plain-object keys** in `GobObject.fields`; a
   hostile field named `__proto__` sets that object's prototype.~~ Fixed: fields
   are defined as own properties (`Object.defineProperty`), so the object keeps
   `Object.prototype` and `__proto__` is an ordinary field.
-- **The encoder cannot put non-struct values in an interface** (scalars,
-  slices, maps); the decoder now reads them from Go. Would need a way to name
-  the Go type (`"int"`, `"[]int"`) in the API.
+- ~~**The encoder cannot put non-struct values in an interface.**~~ Resolved
+  by D2 (2979d7d): `new GobInterface(goName, type, value)`.
 - **codepuke:** docs pages 02, 04 and 05 changed (new prose, no new topics);
-  the maintainer runs the sync.
+  the maintainer runs the sync. Still true after #9, which changed pages 00
+  to 05 (no new topics, no marker changes).
+
+### 9. Cross-port decisions D1-D10 (done 2026-12-11)
+
+Implemented from the lead's decisions_final.md, in the order D9, D7, D3, D1,
+D5, D2, D6, D10 (D4 and D8 had nothing for gobts). Each has tests; go_verify
+cases where Go has to agree.
+
+- **D9 (3e67a48).** The firstUserId note was wrong (Go's is 64 and a fresh
+  process gives its first type 64; ours stays 65). Multi-entry map fixtures are
+  written by `genSorted`, which re-encodes until the entries come out in a
+  fixed order, so regenerating changes nothing. Map-key collapse documented.
+- **D7 (adbfb14).** `GobEncoded.kind` (`'gob' | 'binary' | 'text'`); the
+  encoder writes a `GobEncoded` verbatim, bypassing codecs. Decoded structs
+  carry a schema (`GobObject.schema`, built lazily from the wire types) that
+  describes marshaler fields as marshalers, so a decoded `Event{At time.Time,
+  ID uuid.UUID}` re-encodes and Go reads it, with and without codecs.
+  `TimeCodec` accepts exactly 15 (V1) or 16 (V2) bytes; a well-formed time a
+  `Date` cannot hold stays `GobEncoded` (the codec returns the new
+  `KEEP_ENCODED`). Codec errors are wrapped with `cause`. The encoder now omits
+  empty type names, as Go does, so unnamed decoded types re-encode faithfully.
+- **D3 (3f452e9).** Strict UTF-8 by default; `DecodeOptions.stringErrors:
+  'strict' | 'replace'`; the error names the option. Fixture
+  `map_invalid_utf8`. Also fixed: `TextDecoder` stripped a leading BOM from
+  every string (fixture `string_bom`).
+- **D1 (3b19c2a).** Zero-value budget as specified (a constant, not an
+  option), restored by the truncation rollback; per-type zero templates. Tests:
+  a 20,000-field definition plus tiny values stops at exactly the computed
+  allowance in under a second; a 300-field mostly-zero slice of 3,000 decodes;
+  the rollback test fails without the restore. Decoding 1000 Points went from
+  ~775 µs to ~420 µs as a side effect.
+- **D5 (b4856bd).** `Schema.ref(() => S)` / `SchemaRef<S>`; `InferSchema`
+  types a ref as the struct or `null`. go_verify: linked list, two mutually
+  recursive types, a tree, from TS schemas and from decoded Go values
+  (fixture `struct_recursive`).
+- **D2 (2979d7d).** `GobInterface(goName, type, value)` for any value in an
+  interface position; on its own it is a top-level interface value (type ID
+  8). go_verify registers `map[string]int` and `[]interface{}` and covers
+  int, string, float64, bool, []int, []string, map[string]int, a struct,
+  nesting, nil and a stream of top-level GobInterfaces. Layout matches Go's
+  `iface_scalars` and `iface_top_level` message for message.
+- **D6 (7a6a897).** `map[any]int{nil: 1, "a": 2}`: fixture `map_nil_key`, TS
+  round trip, go_verify `map_any_int` from a TS-built map and from the decoded
+  Go map.
+- **D10 (992d2b4).** CHANGELOG.md (v0.1.0); go.mod/go.sum moved to `tests/`
+  as module `gobts/tests` (fixtures regenerate with `go -C tests run
+  generate_testdata.go`); install docs point at the release tarball and
+  `github:codepuke/gobts#v0.1.0`, never `npm install gobts`; `prepare` script.
+  Tarball built with `npm pack` from a clean `git archive` of 992d2b4 and
+  smoke-tested with node 24 and bun 1.3 (install, run, consumer type check),
+  plus a `git+file` install that ran `prepare`. Not committed, not tagged.
+
+### 10. Open items found during #9 (not done)
+
+- **Decoded interface values lose their Go name.** They come back unwrapped
+  (`42n`, a `GobObject` whose `type` is the unqualified name), so re-encoding
+  one into an interface takes a `GobInterface` with the qualified name again.
+  Returning `GobInterface` from the decoder would be a breaking change.
+- **A codec's `kind` is not checked** against the wire's marshaler kind.
+- **`type S []S`** (a cycle through composites only, no struct) decodes, but
+  its decoded schema throws `GobDecodeError` when read: there is no struct to
+  hang a `Schema.ref` on.
+- **The budget's cost on hostile input** is inherent to its 64 slots per byte:
+  a ~410 KB stream of tiny values against a wide definition takes ~2.6 s in
+  Bun and ~3.9 s in Node before it is refused. Legitimate data near the limit:
+  a slice of roughly 4,400 all-zero 300-field structs in one stream.
 
 ---
 
@@ -441,6 +504,13 @@ its message without a terminator.
 - **Project start**: ESM only — rejected dual ESM/CJS publish to avoid doubling the build and test surface. CJS consumers use dynamic `import()`.
 - **Project start**: `Date` for `time.Time` (with documented millisecond precision and offset loss). `Temporal` is forward-looking but not yet baseline; a `TemporalTimeCodec` can ship later as an additive change.
 - **Project start**: `string` (canonical hyphenated lowercase) for `uuid.UUID`, not `Uint8Array`. Matches `crypto.randomUUID()` output and is JSON-friendly.
+- **2026-12-11 (D7)**: A codec that recognises bytes it cannot represent returns `KEEP_ENCODED` rather than throwing, so the value stays a `GobEncoded` and round-trips. `TimeCodec` uses it for times beyond `Date`'s range and, since Go does not validate it, a nanosecond field outside [0, 1e9).
+- **2026-12-11 (D7)**: Codec errors are always wrapped in `GobDecodeError` (with `cause`), even a `GobDecodeError` subclass such as `UnexpectedEndOfStreamError`, so a codec cannot make a complete message look truncated.
+- **2026-12-11 (D7)**: `GobObject.schema` is built lazily from the wire types, once per type and shared by every value of it; unnamed wire types become `Schema`s with an empty name, told apart by identity in the encoder.
+- **2026-12-11 (D3)**: Strict UTF-8 also covers type names and interface names, which are Go strings too.
+- **2026-12-11 (D1)**: The hostile-input test uses a 20,000-field definition rather than the spec's example of 50,000, to keep the run under a second in Bun; it exercises the same bound.
+- **2026-12-11 (D2)**: The decoder keeps returning interface values unwrapped; `GobInterface` is encode-side only.
+- **2026-12-11 (D10)**: The Go tooling's module path is `gobts/tests`, not a URL, so nothing can mistake it for an importable module.
 
 ---
 
@@ -527,3 +597,27 @@ its message without a terminator.
   `dist/` is gitignored and untouched.
 - Partial / blocked: nothing blocked. Open questions in Discovered work #8.
 - Next session: Discovered work #8.
+
+### 2026-12-11 (Session 6)
+- Worked on: the cross-port decisions D1-D10 from the lead (decisions_final.md),
+  in the order D9, D7, D3, D1, D5, D2, D6, D10. See Discovered work #9.
+- Completed: commits 3e67a48 (D9), adbfb14 (D7), 3f452e9 (D3), 3b19c2a (D1),
+  b4856bd (D5), 2979d7d (D2), 7a6a897 (D6), 992d2b4 (D10). New test files:
+  `tests/marshalers.test.ts`, `tests/strings.test.ts`,
+  `tests/recursive.test.ts`, `tests/gobinterface.test.ts`; new Go fixtures
+  `struct_event`, `time_edges`, `map_struct_key`, `map_invalid_utf8`,
+  `string_bom`, `struct_recursive`, `map_nil_key`; go_verify cases
+  `event_stream`, `map_struct_key`, `linked_list`, `mutual`, `tree`,
+  `iface_any_stream`, `map_any_int`. New public API: `GobInterface`,
+  `Schema.ref`/`SchemaRef`, `GobEncoded.kind`/`MarshalerKind`, `KEEP_ENCODED`,
+  `GobObject.schema` (now set), `DecodeOptions.stringErrors`.
+- Bugs found and fixed on the way: `TextDecoder` stripped a leading BOM from
+  every decoded string; `GobObject.schema` was documented but never set.
+- Verified: `bun test` 487 pass / 0 fail (go_verify ran, Go 1.27 on PATH);
+  both tsc checks clean; 17/17 snippet markers, topic set equals the
+  docs-referenced set; the fixture generator is deterministic from `tests/`.
+- Release assets (not committed): `gobts-0.1.0.tgz`, its `.sha256` and
+  `release-notes-v0.1.0.md` (the CHANGELOG entry), left for the lead in the
+  session scratchpad.
+- Partial / blocked: nothing. Not pushed, not tagged, no release created.
+- Next session: release v0.1.0; then Discovered work #10.
