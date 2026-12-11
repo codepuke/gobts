@@ -36,14 +36,21 @@ export class GobEncoder {
   private readonly _codecRegistry: Map<string, Codec<unknown>>;
   // Schema name → assigned type ID.
   private readonly _schemaRegistry: Map<string, number>;
-  // Collection signature → assigned type ID.
+  // Collection / marshaler signature → assigned type ID.
   private readonly _collectionRegistry: Map<string, number>;
   // goName → schema, for interface concrete types.
   private readonly _interfaceRegistry: Map<string, Schema>;
-  // Type IDs that have been emitted as TOP-LEVEL type defs (not inline).
-  private readonly _emittedTopLevel: Set<number>;
-  // Type IDs that have been emitted INLINE (for interface concrete types).
-  private readonly _emittedInline: Set<number>;
+  // Type IDs whose definitions are in the stream. A type is defined exactly
+  // once per stream, wherever it is first needed: Go's decoder rejects a
+  // second definition ("duplicate type received").
+  private readonly _sent: Set<number>;
+  // Writer stack, as in encoding/gob. Entry 0 stages the messages of the
+  // encode() in progress; while an interface's concrete value is encoded, the
+  // buffer the interface itself is written into is pushed, and definitions
+  // met inside the concrete value are flushed into it.
+  private _writers: GobWriter[];
+  // Type IDs marked sent by the encode() in progress, unmarked if it fails.
+  private _sentNow: number[];
 
   private _nextId: number;
 
@@ -53,8 +60,9 @@ export class GobEncoder {
     this._schemaRegistry = new Map();
     this._collectionRegistry = new Map();
     this._interfaceRegistry = new Map();
-    this._emittedTopLevel = new Set();
-    this._emittedInline = new Set();
+    this._sent = new Set();
+    this._writers = [];
+    this._sentNow = [];
     this._nextId = FIRST_USER_ID;
 
     if (options?.codecs) {
@@ -64,8 +72,28 @@ export class GobEncoder {
     }
   }
 
-  /** Append a value's message(s) to the internal buffer. */
+  /**
+   * Append a value's message(s) to the internal buffer. The messages are
+   * staged and appended only once the whole value has encoded, so a value
+   * that throws leaves the stream as it was.
+   */
   encode<T>(value: T, options?: EncodeOptions): void {
+    const stage = new GobWriter();
+    this._writers = [stage];
+    this._sentNow = [];
+    try {
+      this._encodeTopLevel(value, options);
+    } catch (e) {
+      for (const id of this._sentNow) this._sent.delete(id);
+      throw e;
+    } finally {
+      this._writers = [];
+      this._sentNow = [];
+    }
+    this._outer.writeRaw(stage.bytes());
+  }
+
+  private _encodeTopLevel(value: unknown, options?: EncodeOptions): void {
     const schema = options?.schema;
     if (schema !== undefined) {
       // Encode a struct.
@@ -148,9 +176,65 @@ export class GobEncoder {
     this._schemaRegistry.clear();
     this._collectionRegistry.clear();
     this._interfaceRegistry.clear();
-    this._emittedTopLevel.clear();
-    this._emittedInline.clear();
+    this._sent.clear();
     this._nextId = FIRST_USER_ID;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Messages and the writer stack
+  // ---------------------------------------------------------------------------
+
+  /** The innermost writer: the stream, or the buffer of the enclosing interface value. */
+  private _writer(): GobWriter {
+    return this._writers[this._writers.length - 1]!;
+  }
+
+  /**
+   * Write `buf` to `writer` as one length-delimited unit and empty it, like
+   * encoding/gob's writeMessage. Written to the stream it is a message;
+   * written into an interface value's buffer it is a delimited chunk.
+   */
+  private _flush(writer: GobWriter, buf: GobWriter): void {
+    writer.writeUInt(BigInt(buf.length));
+    writer.writeRaw(buf.bytes());
+    buf.reset();
+  }
+
+  /** Send the definitions a top-level value of type `ft` needs, each as a message of its own. */
+  private _sendTopLevelType(ft: GobFieldType): void {
+    this._sendType(this._writer(), new GobWriter(), ft);
+  }
+
+  /**
+   * Send the definition of `ft`'s type, then of the types it refers to, if
+   * the stream does not have them yet, as encoding/gob's sendType does: each
+   * definition (`-id`, wireType) is appended to `buf`, which is then flushed
+   * to `writer`. `buf` may already hold the start of a value — an interface's
+   * enclosing value — which then ends with the first definition.
+   */
+  private _sendType(writer: GobWriter, buf: GobWriter, ft: GobFieldType): void {
+    if (ft.kind === 'primitive') return; // built-in types (and interface) are never sent
+    if (ft.kind === 'semantic') {
+      this._sendType(writer, buf, ft.wire);
+      return;
+    }
+    const id = this._typeIdOf(ft);
+    if (this._sent.has(id)) return;
+    this._sent.add(id);
+    this._sentNow.push(id);
+
+    buf.writeInt(BigInt(-id));
+    this._writeWireType(buf, id, ft);
+    this._flush(writer, buf);
+
+    if (ft.kind === 'struct') {
+      for (const [, fieldType] of ft.schema.fields) this._sendType(writer, buf, fieldType);
+    } else if (ft.kind === 'slice' || ft.kind === 'array') {
+      this._sendType(writer, buf, ft.elem);
+    } else if (ft.kind === 'map') {
+      this._sendType(writer, buf, ft.key);
+      this._sendType(writer, buf, ft.elem);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -164,7 +248,7 @@ export class GobEncoder {
     // Singleton wrapper: 0x00 + value.
     payload.writeUInt(0n);
     writeFn(payload);
-    this._writeFramed(payload.bytes());
+    this._flush(this._writer(), payload);
   }
 
   // ---------------------------------------------------------------------------
@@ -172,7 +256,9 @@ export class GobEncoder {
   // ---------------------------------------------------------------------------
 
   private _encodeMarshalerTopLevel(value: unknown, typeName: string, marshalerKind: 'gob' | 'binary' | 'text'): void {
-    const typeId = this._ensureMarshalerTypeDef(typeName, marshalerKind);
+    const ft: GobFieldType = { kind: 'marshaler', typeName, marshalerKind };
+    this._sendTopLevelType(ft);
+    const typeId = this._typeIdOf(ft);
     const codec = this._codecRegistry.get(typeName);
     if (codec === undefined) {
       throw new GobEncodeError(`no codec registered for marshaler type "${typeName}"`);
@@ -183,7 +269,7 @@ export class GobEncoder {
     payload.writeUInt(0n); // singleton wrapper
     payload.writeUInt(BigInt(data.length));
     payload.writeRaw(data);
-    this._writeFramed(payload.bytes());
+    this._flush(this._writer(), payload);
   }
 
   private _encodeGobObjectTopLevel(obj: GobObject): void {
@@ -196,12 +282,12 @@ export class GobEncoder {
   }
 
   private _encodeStruct(value: Record<string, unknown>, schema: Schema): void {
-    const typeId = this._ensureStructTypeDef(schema, false);
+    this._sendTopLevelType(schema);
     const payload = new GobWriter();
     // TypeId: positive int for value message.
-    payload.writeInt(BigInt(typeId));
+    payload.writeInt(BigInt(this._typeIdOf(schema)));
     this._writeStructPayload(payload, value, schema);
-    this._writeFramed(payload.bytes());
+    this._flush(this._writer(), payload);
   }
 
   private _writeStructPayload(out: GobWriter, value: Record<string, unknown>, schema: Schema): void {
@@ -323,6 +409,19 @@ export class GobEncoder {
   // Interface field encoding
   // ---------------------------------------------------------------------------
 
+  /**
+   * Write an interface value into `out` as encoding/gob's encodeInterface
+   * does: the registered name, then the definitions of any types the stream
+   * lacks, then the concrete type ID and the concrete value as a delimited
+   * chunk.
+   *
+   * Each definition ends the unit being built in `out` and flushes it to the
+   * innermost writer. At the top level that ends the current message, and the
+   * value continues in the next one; inside another interface's value it
+   * writes a delimited chunk into that value. The concrete value is encoded
+   * with `out` pushed as the writer, so the definitions an interface nested
+   * inside it needs go into this value.
+   */
   private _writeInterfaceField(out: GobWriter, value: unknown): void {
     if (value === null || value === undefined) {
       out.writeString(''); // nil interface
@@ -349,116 +448,170 @@ export class GobEncoder {
       throw new GobEncodeError(`interface field: cannot encode primitive ${typeof value} as interface (use a struct)`);
     }
 
-    // Write type name.
     out.writeString(goName);
+    this._sendType(this._writer(), out, concreteSchema);
+    out.writeInt(BigInt(this._typeIdOf(concreteSchema)));
 
-    // Write inline type definition for the concrete type.
-    const typeId = this._ensureStructTypeDef(concreteSchema, true /* inline */);
-    // Write typeId as a negative signed int (type def marker).
-    out.writeInt(BigInt(-typeId));
-    this._writeWireTypeStruct(out, typeId, concreteSchema);
-    // Terminate the inline type def sequence.
-    out.writeUInt(0n);
-
-    // The concrete value is sent as the NEXT top-level message.
-    // We need to emit it after the current message — but we're currently writing
-    // into the struct's payload. We'll buffer it and emit after.
-    // Solution: write the concrete value into _outer immediately (before the
-    // current message framing is finalized? No — the current message IS already
-    // being assembled in `out`).
-    //
-    // The problem: the concrete value must be a SEPARATE framed message.
-    // But `out` is the struct payload being written.
-    //
-    // The key insight from pygob and the PRD: Go's encoder emits the interface
-    // inline type defs in the SAME message as the struct, then emits the concrete
-    // value as a SEPARATE subsequent message. The decoder reads from the outer
-    // stream for the concrete value.
-    //
-    // Since we're building the struct message in `out` (a GobWriter), and the
-    // outer messages are in `_outer`, we need to:
-    // 1. Finish writing the inline type def into `out`.
-    // 2. After the struct message is framed and emitted, emit the concrete value.
-    //
-    // This is awkward because `_writeStructPayload` is called before framing.
-    // Solution: store pending concrete values in a queue, and flush them after.
-    this._pendingInterfaceValues.push({ typeId, value: concreteValue, schema: concreteSchema });
+    const data = new GobWriter();
+    this._writers.push(out);
+    try {
+      this._writeStructPayload(data, concreteValue, concreteSchema);
+    } finally {
+      this._writers.pop();
+    }
+    this._flush(out, data);
   }
-
-  // Queue of concrete interface values to emit after the current top-level message.
-  private _pendingInterfaceValues: Array<{
-    typeId: number;
-    value: Record<string, unknown>;
-    schema: Schema;
-  }> = [];
 
   // ---------------------------------------------------------------------------
   // Collection top-level encoding
   // ---------------------------------------------------------------------------
 
   private _encodeSliceTopLevel(value: unknown[], elemType: GobFieldType, arrayLength?: number): void {
-    const isArray = arrayLength !== undefined;
-    const sig = isArray ? this._arraySignature(elemType, arrayLength) : this._sliceSignature(elemType);
-    const typeId = this._ensureCollectionTypeDef(sig, elemType, null, null, isArray, arrayLength ?? 0);
+    const ft: GobFieldType = arrayLength !== undefined
+      ? { kind: 'array', elem: elemType, length: arrayLength }
+      : { kind: 'slice', elem: elemType };
+    this._sendTopLevelType(ft);
 
     const payload = new GobWriter();
-    payload.writeInt(BigInt(typeId));
+    payload.writeInt(BigInt(this._typeIdOf(ft)));
     // Singleton wrapper: 0x00
     payload.writeUInt(0n);
     payload.writeUInt(BigInt(value.length));
     for (const elem of value) {
       this._writeFieldValue(payload, elem, elemType);
     }
-    this._writeFramed(payload.bytes());
+    this._flush(this._writer(), payload);
   }
 
   private _encodeMapTopLevel(value: Map<unknown, unknown>, keyType: GobFieldType, elemType: GobFieldType): void {
-    const sig = this._mapSignature(keyType, elemType);
-    const typeId = this._ensureCollectionTypeDef(sig, elemType, keyType, null, false, 0);
+    const ft: GobFieldType = { kind: 'map', key: keyType, elem: elemType };
+    this._sendTopLevelType(ft);
 
     const payload = new GobWriter();
-    payload.writeInt(BigInt(typeId));
+    payload.writeInt(BigInt(this._typeIdOf(ft)));
     payload.writeUInt(0n); // singleton wrapper
     payload.writeUInt(BigInt(value.size));
     for (const [k, v] of value.entries()) {
       this._writeFieldValue(payload, k, keyType);
       this._writeFieldValue(payload, v, elemType);
     }
-    this._writeFramed(payload.bytes());
+    this._flush(this._writer(), payload);
   }
 
   // ---------------------------------------------------------------------------
-  // Type definition emission
+  // Type IDs and wire types
   // ---------------------------------------------------------------------------
 
-  /** Ensure a struct type definition is emitted, returning its type ID.
-   *  `inline` = true means this is for an interface concrete type (use inline def tracking). */
-  private _ensureStructTypeDef(schema: Schema, inline: boolean): number {
-    const existing = this._schemaRegistry.get(schema.name);
-    if (existing !== undefined) {
-      // If it was emitted as top-level, it cannot be re-emitted inline (and vice versa).
-      // Go raises "duplicate type received" if the same ID appears in both forms.
-      return existing;
-    }
+  /**
+   * The type ID for a field type, allocating IDs for it and the types it
+   * refers to on first use. Allocation writes nothing: definitions are sent
+   * separately, by _sendType, where the stream first needs them.
+   */
+  private _typeIdOf(ft: GobFieldType): number {
+    const f = ft as GobFieldType;
 
+    if (f.kind === 'primitive') return f.typeId;
+    if (f.kind === 'semantic') return this._typeIdOf(f.wire);
+    if (f.kind === 'struct') return this._structTypeId(f.schema);
+    if (f.kind === 'slice') return this._collectionTypeId(this._sliceSignature(f.elem), f.elem, null);
+    if (f.kind === 'array') return this._collectionTypeId(this._arraySignature(f.elem, f.length), f.elem, null);
+    if (f.kind === 'map') return this._collectionTypeId(this._mapSignature(f.key, f.elem), f.elem, f.key);
+    if (f.kind === 'marshaler') return this._marshalerTypeId(f.typeName, f.marshalerKind);
+
+    throw new GobEncodeError(`_typeIdOf: unsupported field type kind "${(f as {kind:string}).kind}"`);
+  }
+
+  private _structTypeId(schema: Schema): number {
+    const existing = this._schemaRegistry.get(schema.name);
+    if (existing !== undefined) return existing;
     const typeId = this._nextId++;
     this._schemaRegistry.set(schema.name, typeId);
-
-    if (inline) {
-      this._emittedInline.add(typeId);
-    } else {
-      this._emittedTopLevel.add(typeId);
-      this._emitTopLevelStructTypeDef(typeId, schema);
-    }
-
+    for (const [, fieldType] of schema.fields) this._typeIdOf(fieldType);
     return typeId;
   }
 
-  private _emitTopLevelStructTypeDef(typeId: number, schema: Schema): void {
-    const payload = new GobWriter();
-    payload.writeInt(BigInt(-typeId)); // negative = type def
-    this._writeWireTypeStruct(payload, typeId, schema);
-    this._writeFramed(payload.bytes());
+  private _collectionTypeId(sig: string, elemType: GobFieldType, keyType: GobFieldType | null): number {
+    const existing = this._collectionRegistry.get(sig);
+    if (existing !== undefined) return existing;
+    const typeId = this._nextId++;
+    this._collectionRegistry.set(sig, typeId);
+    this._typeIdOf(elemType);
+    if (keyType !== null) this._typeIdOf(keyType);
+    return typeId;
+  }
+
+  /** Marshalers: GobEncoder, BinaryMarshaler, TextMarshaler. */
+  private _marshalerTypeId(typeName: string, marshalerKind: 'gob' | 'binary' | 'text'): number {
+    const key = `marshaler:${marshalerKind}:${typeName}`;
+    const existing = this._collectionRegistry.get(key);
+    if (existing !== undefined) return existing;
+    const typeId = this._nextId++;
+    this._collectionRegistry.set(key, typeId);
+    return typeId;
+  }
+
+  /** Write the wireType record describing type `typeId` (of field type `ft`). */
+  private _writeWireType(out: GobWriter, typeId: number, ft: GobFieldType): void {
+    if (ft.kind === 'struct') {
+      this._writeWireTypeStruct(out, typeId, ft.schema);
+    } else if (ft.kind === 'map') {
+      // Map: WireType delta=4 → MapT (field 3)
+      out.writeUInt(4n);
+      // MapWireType: delta=1 → CommonType (empty name)
+      out.writeUInt(1n);
+      // CommonType with empty name: skip Name (omitted), delta=2 → Id
+      out.writeUInt(2n);
+      out.writeInt(BigInt(typeId));
+      out.writeUInt(0n); // end CommonType
+      out.writeUInt(1n); // delta=1 → Key
+      out.writeInt(BigInt(this._typeIdOf(ft.key)));
+      out.writeUInt(1n); // delta=1 → Elem
+      out.writeInt(BigInt(this._typeIdOf(ft.elem)));
+      out.writeUInt(0n); // end MapWireType
+      out.writeUInt(0n); // end WireType
+    } else if (ft.kind === 'array') {
+      // Array: WireType delta=1 → ArrayT (field 0)
+      out.writeUInt(1n);
+      // ArrayWireType: delta=1 → CommonType (empty name)
+      out.writeUInt(1n);
+      out.writeUInt(2n); // skip Name, delta=2 → Id
+      out.writeInt(BigInt(typeId));
+      out.writeUInt(0n); // end CommonType
+      out.writeUInt(1n); // delta=1 → Elem
+      out.writeInt(BigInt(this._typeIdOf(ft.elem)));
+      out.writeUInt(1n); // delta=1 → Len
+      out.writeInt(BigInt(ft.length));
+      out.writeUInt(0n); // end ArrayWireType
+      out.writeUInt(0n); // end WireType
+    } else if (ft.kind === 'slice') {
+      // Slice: WireType delta=2 → SliceT (field 1)
+      out.writeUInt(2n);
+      // SliceWireType: delta=1 → CommonType (empty name)
+      out.writeUInt(1n);
+      out.writeUInt(2n); // skip Name, delta=2 → Id
+      out.writeInt(BigInt(typeId));
+      out.writeUInt(0n); // end CommonType
+      out.writeUInt(1n); // delta=1 → Elem
+      out.writeInt(BigInt(this._typeIdOf(ft.elem)));
+      out.writeUInt(0n); // end SliceWireType
+      out.writeUInt(0n); // end WireType
+    } else if (ft.kind === 'marshaler') {
+      // WireType field: gob=5 (field 4), binary=6 (field 5), text=7 (field 6).
+      const delta = ft.marshalerKind === 'gob' ? 5n : ft.marshalerKind === 'binary' ? 6n : 7n;
+      out.writeUInt(delta);
+      // MarshalerWireType: delta=1 → CommonType
+      out.writeUInt(1n);
+      // CommonType: Name (non-empty for marshalers)
+      out.writeUInt(1n); // delta=1 → Name
+      out.writeString(ft.typeName);
+      out.writeUInt(1n); // delta=1 → Id
+      out.writeInt(BigInt(typeId));
+      out.writeUInt(0n); // end CommonType
+      out.writeUInt(0n); // end MarshalerWireType
+      out.writeUInt(0n); // end WireType
+    } else {
+      throw new GobEncodeError(`_writeWireType: no wire type for field type kind "${ft.kind}"`);
+    }
   }
 
   /** Write a StructWireType struct into the given writer. */
@@ -497,169 +650,8 @@ export class GobEncoder {
     out.writeUInt(1n); // delta=1 → Name
     out.writeString(name);
     out.writeUInt(1n); // delta=1 → Id
-    const wireTypeId = this._fieldTypeId(ft);
-    out.writeInt(BigInt(wireTypeId));
+    out.writeInt(BigInt(this._typeIdOf(ft)));
     out.writeUInt(0n); // delta=0 → end FieldWireType
-  }
-
-  /** Get (or allocate) the wire type ID for a field type, ensuring collection type defs are emitted. */
-  private _fieldTypeId(ft: GobFieldType): number {
-    const f = ft as GobFieldType;
-
-    if (f.kind === 'primitive') return f.typeId;
-    if (f.kind === 'semantic') return this._fieldTypeId(f.wire);
-    if (f.kind === 'struct') return this._ensureStructTypeDef(f.schema, false);
-
-    if (f.kind === 'slice') {
-      const sig = this._sliceSignature(f.elem);
-      return this._ensureCollectionTypeDef(sig, f.elem, null, null, false, 0);
-    }
-    if (f.kind === 'array') {
-      const sig = this._arraySignature(f.elem, f.length);
-      return this._ensureCollectionTypeDef(sig, f.elem, null, null, true, f.length);
-    }
-    if (f.kind === 'map') {
-      const sig = this._mapSignature(f.key, f.elem);
-      return this._ensureCollectionTypeDef(sig, f.elem, f.key, null, false, 0);
-    }
-    if (f.kind === 'marshaler') {
-      return this._ensureMarshalerTypeDef(f.typeName, f.marshalerKind);
-    }
-
-    throw new GobEncodeError(`_fieldTypeId: unsupported field type kind "${(f as {kind:string}).kind}"`);
-  }
-
-  /** Ensure a collection type def is emitted; return its type ID. */
-  private _ensureCollectionTypeDef(
-    sig: string,
-    elemType: GobFieldType,
-    keyType: GobFieldType | null,
-    _unused: null,
-    isArray: boolean,
-    arrayLen: number,
-  ): number {
-    const existing = this._collectionRegistry.get(sig);
-    if (existing !== undefined) return existing;
-
-    const typeId = this._nextId++;
-    this._collectionRegistry.set(sig, typeId);
-    this._emittedTopLevel.add(typeId);
-
-    const elemTypeId = this._fieldTypeId(elemType);
-
-    const payload = new GobWriter();
-    payload.writeInt(BigInt(-typeId));
-
-    if (keyType !== null) {
-      // Map: WireType delta=4 → MapT (field 3)
-      const keyTypeId = this._fieldTypeId(keyType);
-      payload.writeUInt(4n);
-      // MapWireType: delta=1 → CommonType (empty name)
-      payload.writeUInt(1n);
-      // CommonType with empty name: skip Name (omitted), delta=2 → Id
-      payload.writeUInt(2n);
-      payload.writeInt(BigInt(typeId));
-      payload.writeUInt(0n); // end CommonType
-      payload.writeUInt(1n); // delta=1 → Key
-      payload.writeInt(BigInt(keyTypeId));
-      payload.writeUInt(1n); // delta=1 → Elem
-      payload.writeInt(BigInt(elemTypeId));
-      payload.writeUInt(0n); // end MapWireType
-      payload.writeUInt(0n); // end WireType
-    } else if (isArray) {
-      // Array: WireType delta=1 → ArrayT (field 0)
-      payload.writeUInt(1n);
-      // ArrayWireType: delta=1 → CommonType (empty name)
-      payload.writeUInt(1n);
-      payload.writeUInt(2n); // skip Name, delta=2 → Id
-      payload.writeInt(BigInt(typeId));
-      payload.writeUInt(0n); // end CommonType
-      payload.writeUInt(1n); // delta=1 → Elem
-      payload.writeInt(BigInt(elemTypeId));
-      payload.writeUInt(1n); // delta=1 → Len
-      payload.writeInt(BigInt(arrayLen));
-      payload.writeUInt(0n); // end ArrayWireType
-      payload.writeUInt(0n); // end WireType
-    } else {
-      // Slice: WireType delta=2 → SliceT (field 1)
-      payload.writeUInt(2n);
-      // SliceWireType: delta=1 → CommonType (empty name)
-      payload.writeUInt(1n);
-      payload.writeUInt(2n); // skip Name, delta=2 → Id
-      payload.writeInt(BigInt(typeId));
-      payload.writeUInt(0n); // end CommonType
-      payload.writeUInt(1n); // delta=1 → Elem
-      payload.writeInt(BigInt(elemTypeId));
-      payload.writeUInt(0n); // end SliceWireType
-      payload.writeUInt(0n); // end WireType
-    }
-
-    this._writeFramed(payload.bytes());
-    return typeId;
-  }
-
-  /** Marshalers: GobEncoder, BinaryMarshaler, TextMarshaler. */
-  private _ensureMarshalerTypeDef(typeName: string, marshalerKind: 'gob' | 'binary' | 'text'): number {
-    const key = `marshaler:${marshalerKind}:${typeName}`;
-    const existing = this._collectionRegistry.get(key);
-    if (existing !== undefined) return existing;
-
-    const typeId = this._nextId++;
-    this._collectionRegistry.set(key, typeId);
-    this._emittedTopLevel.add(typeId);
-
-    const payload = new GobWriter();
-    payload.writeInt(BigInt(-typeId));
-
-    // WireType field: gob=5 (field 4), binary=6 (field 5), text=7 (field 6).
-    const delta = marshalerKind === 'gob' ? 5n : marshalerKind === 'binary' ? 6n : 7n;
-    payload.writeUInt(delta);
-    // MarshalerWireType: delta=1 → CommonType
-    payload.writeUInt(1n);
-    // CommonType: Name (non-empty for marshalers)
-    payload.writeUInt(1n); // delta=1 → Name
-    payload.writeString(typeName);
-    payload.writeUInt(1n); // delta=1 → Id
-    payload.writeInt(BigInt(typeId));
-    payload.writeUInt(0n); // end CommonType
-    payload.writeUInt(0n); // end MarshalerWireType
-    payload.writeUInt(0n); // end WireType
-
-    this._writeFramed(payload.bytes());
-    return typeId;
-  }
-
-  // ---------------------------------------------------------------------------
-  // Framing
-  // ---------------------------------------------------------------------------
-
-  private _writeFramed(msgBytes: Uint8Array): void {
-    const len = new GobWriter();
-    len.writeUInt(BigInt(msgBytes.length));
-    this._outer.writeRaw(len.bytes());
-    this._outer.writeRaw(msgBytes);
-
-    // Flush any pending interface concrete values.
-    const pending = this._pendingInterfaceValues.splice(0);
-    for (const { typeId, value, schema } of pending) {
-      this._emitInterfaceConcrete(typeId, value, schema);
-    }
-  }
-
-  /** Emit a concrete interface value as a separate framed message. */
-  private _emitInterfaceConcrete(typeId: number, value: Record<string, unknown>, schema: Schema): void {
-    // Interface concrete value message payload:
-    //   typeId (positive int) + uint(N) + struct_bytes(N)
-    const structPayload = new GobWriter();
-    this._writeStructPayload(structPayload, value, schema);
-    const structBytes = structPayload.bytes();
-
-    const msg = new GobWriter();
-    msg.writeInt(BigInt(typeId));
-    msg.writeUInt(BigInt(structBytes.length));
-    msg.writeRaw(structBytes);
-
-    this._writeFramed(msg.bytes());
   }
 
   // ---------------------------------------------------------------------------

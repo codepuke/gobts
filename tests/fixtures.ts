@@ -111,3 +111,48 @@ export function normalize(value: unknown): unknown {
 
   return value;
 }
+
+// ---------------------------------------------------------------------------
+// Nested-interface shapes (mirror Leaf/Inner/Outer/Deep/Bag in
+// generate_testdata.go and go_verify/main.go)
+// ---------------------------------------------------------------------------
+
+import { Schema, SliceOf, MapOf, GOB_INT, GOB_STRING, GOB_INTERFACE } from '../src/types.ts';
+import { GobEncoder } from '../src/encoder.ts';
+import { GobReader } from '../src/codec.ts';
+
+export const LeafSchema = new Schema('Leaf', { X: GOB_INT });
+export const InnerSchema = new Schema('Inner', { J: GOB_INTERFACE });
+export const DeepSchema = new Schema('Deep', { M: GOB_INTERFACE });
+export const OuterSchema = new Schema('Outer', { I: GOB_INTERFACE, Tail: GOB_STRING });
+export const BagSchema = new Schema('Bag', {
+  Items: SliceOf(GOB_INTERFACE),
+  ByName: MapOf(GOB_STRING, GOB_INTERFACE),
+});
+
+export const leaf = (X: bigint): GobObject => new GobObject('main.Leaf', { X });
+export const inner = (J: unknown): GobObject => new GobObject('main.Inner', { J });
+export const deep = (M: unknown): GobObject => new GobObject('main.Deep', { M });
+export const bag = (Items: unknown[], ByName: Map<string, unknown>): GobObject =>
+  new GobObject('main.Bag', { Items, ByName });
+
+/** An encoder with the nested-interface concrete types registered under Go's names. */
+export function nestedEncoder(): GobEncoder {
+  const enc = new GobEncoder();
+  enc.register('main.Leaf', LeafSchema);
+  enc.register('main.Inner', InnerSchema);
+  enc.register('main.Deep', DeepSchema);
+  enc.register('main.Bag', BagSchema);
+  return enc;
+}
+
+/** Split a gob stream into its messages' type IDs (negative = type definition). */
+export function messageTypeIds(stream: Uint8Array): number[] {
+  const ids: number[] = [];
+  const r = new GobReader(stream);
+  while (!r.eof()) {
+    const body = new GobReader(r.readRaw(Number(r.readUInt())));
+    ids.push(Number(body.readInt()));
+  }
+  return ids;
+}

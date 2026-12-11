@@ -3,7 +3,11 @@ import { GobEncoder, Schema } from '../src/encoder.ts';
 import { Marshaler } from '../src/types.ts';
 import { TimeCodec } from '../src/codecs/time.ts';
 import { UuidCodec } from '../src/codecs/uuid.ts';
-import { goVerifyAvailable, runGoVerify } from './fixtures.ts';
+import {
+  goVerifyAvailable, runGoVerify,
+  nestedEncoder, OuterSchema, leaf, inner, deep, bag,
+} from './fixtures.ts';
+import { GobObject } from '../src/types.ts';
 
 const skip = !goVerifyAvailable();
 const maybeTest = skip ? test.skip : test;
@@ -164,5 +168,81 @@ describe('go_verify: codecs', () => {
     const bytes = enc.bytes();
     const result = await runGoVerify('scalar_uuid', bytes) as string;
     expect(result).toBe(uuid);
+  });
+});
+
+// Regression: the encoder used to end an interface's inline type definitions
+// with a stray 0x00 and send the concrete value as a separate message after
+// the enclosing one, and it re-sent the definition on every occurrence. Go
+// rejected every interface value it wrote ("EOF", "unknown type id or
+// corrupted data"). Each stream below decodes with encoding/gob to the same
+// JSON as the input values.
+describe('go_verify: interface values', () => {
+  const GOB_INTERFACE = { kind: 'primitive' as const, typeId: 8 };
+
+  maybeTest('container_stream: same concrete type twice TS → Go', async () => {
+    const PointSchema = new Schema('Point', { X: GOB_INT, Y: GOB_INT });
+    const ContainerSchema = new Schema('Container', { Name: GOB_STRING, Value: GOB_INTERFACE });
+    const enc = new GobEncoder();
+    enc.register('main.Point', PointSchema);
+    enc.encode({ Name: 'a', Value: new GobObject('main.Point', { X: 1n, Y: 2n }) }, { schema: ContainerSchema });
+    enc.encode({ Name: 'b', Value: new GobObject('main.Point', { X: 3n, Y: 4n }) }, { schema: ContainerSchema });
+    const result = await runGoVerify('container_stream', enc.bytes());
+    expect(result).toEqual([
+      { Name: 'a', Value: { X: 1, Y: 2 } },
+      { Name: 'b', Value: { X: 3, Y: 4 } },
+    ]);
+  });
+
+  maybeTest('iface_nested: interface inside an interface TS → Go', async () => {
+    const enc = nestedEncoder();
+    enc.encode({ I: inner(leaf(1n)), Tail: 'a' }, { schema: OuterSchema });
+    enc.encode({ I: inner(leaf(2n)), Tail: 'b' }, { schema: OuterSchema });
+    enc.encode({ I: null, Tail: 'c' }, { schema: OuterSchema });
+    const result = await runGoVerify('iface_stream', enc.bytes());
+    expect(result).toEqual([
+      { I: { J: { X: 1 } }, Tail: 'a' },
+      { I: { J: { X: 2 } }, Tail: 'b' },
+      { I: null, Tail: 'c' },
+    ]);
+  });
+
+  maybeTest('iface_nested_3level: three levels, new type one level down TS → Go', async () => {
+    const enc = nestedEncoder();
+    enc.encode({ I: inner(inner(leaf(3n))), Tail: 'x' }, { schema: OuterSchema });
+    enc.encode({ I: inner(inner(leaf(4n))), Tail: 'y' }, { schema: OuterSchema });
+    enc.encode({ I: inner(deep(leaf(5n))), Tail: 'z' }, { schema: OuterSchema });
+    const result = await runGoVerify('iface_stream', enc.bytes());
+    expect(result).toEqual([
+      { I: { J: { J: { X: 3 } } }, Tail: 'x' },
+      { I: { J: { J: { X: 4 } } }, Tail: 'y' },
+      { I: { J: { M: { X: 5 } } }, Tail: 'z' },
+    ]);
+  });
+
+  maybeTest('interfaces in a slice and a map inside an interface TS → Go', async () => {
+    const enc = nestedEncoder();
+    enc.encode(
+      { I: bag([leaf(1n), inner(leaf(2n)), null], new Map([['k', deep(leaf(3n))]])), Tail: 'c' },
+      { schema: OuterSchema },
+    );
+    enc.encode(
+      { I: bag([deep(inner(leaf(4n)))], new Map([['q', leaf(5n)]])), Tail: 'd' },
+      { schema: OuterSchema },
+    );
+    const result = await runGoVerify('iface_stream', enc.bytes());
+    expect(result).toEqual([
+      { I: { Items: [{ X: 1 }, { J: { X: 2 } }, null], ByName: { k: { M: { X: 3 } } } }, Tail: 'c' },
+      { I: { Items: [{ M: { J: { X: 4 } } }], ByName: { q: { X: 5 } } }, Tail: 'd' },
+    ]);
+  });
+
+  maybeTest('top-level slice of interfaces TS → Go', async () => {
+    const enc = nestedEncoder();
+    const leaves = Array.from({ length: 40 }, (_, i) => leaf(BigInt(i)));
+    enc.encode(leaves, { elemType: GOB_INTERFACE });
+    enc.encode([inner(leaf(41n)), null], { elemType: GOB_INTERFACE });
+    const result = await runGoVerify('iface_slice_stream', enc.bytes());
+    expect(result).toEqual([leaves.map((_, i) => ({ X: i })), [{ J: { X: 41 } }, null]]);
   });
 });

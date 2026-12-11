@@ -64,6 +64,20 @@ type EventDuration struct {
 	Timeout time.Duration
 }
 
+// Leaf, Inner, Outer, Deep and Bag mirror the nested-interface types in
+// generate_testdata.go.
+type Leaf struct{ X int }
+type Inner struct{ J interface{} }
+type Outer struct {
+	I    interface{}
+	Tail string
+}
+type Deep struct{ M interface{} }
+type Bag struct {
+	Items  []interface{}
+	ByName map[string]interface{}
+}
+
 // --- Result type ---
 
 type result struct {
@@ -86,6 +100,24 @@ func writeErr(msg string) {
 func decode[T any](data []byte) (T, error) {
 	var v T
 	return v, gob.NewDecoder(bytes.NewReader(data)).Decode(&v)
+}
+
+// decodeAll decodes values of type T until the stream ends cleanly. A stream
+// that ends partway through a value is an error (io.ErrUnexpectedEOF).
+func decodeAll[T any](data []byte) ([]T, error) {
+	dec := gob.NewDecoder(bytes.NewReader(data))
+	out := []T{}
+	for {
+		var v T
+		err := dec.Decode(&v)
+		if err == io.EOF {
+			return out, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("decode value %d: %w", len(out), err)
+		}
+		out = append(out, v)
+	}
 }
 
 func run(testName string, data []byte) {
@@ -278,6 +310,31 @@ func run(testName string, data []byte) {
 		}
 		writeOK(v)
 
+	// --- Streams of interface-holding structs, decoded until EOF ---
+	case "container_stream":
+		v, err := decodeAll[Container](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		writeOK(v)
+
+	case "iface_stream":
+		v, err := decodeAll[Outer](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		writeOK(v)
+
+	case "iface_slice_stream":
+		v, err := decodeAll[[]interface{}](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		writeOK(v)
+
 	// --- Multi-message stream ---
 	// Two Point values encoded with a shared Encoder (type def sent once).
 	case "multi_message":
@@ -342,6 +399,10 @@ func run(testName string, data []byte) {
 func main() {
 	// Register concrete types that may appear inside interface{} fields.
 	gob.Register(Point{})
+	gob.Register(Leaf{})
+	gob.Register(Inner{})
+	gob.Register(Deep{})
+	gob.Register(Bag{})
 
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, "usage: go_verify <test_name>")
