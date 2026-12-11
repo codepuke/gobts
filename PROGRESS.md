@@ -13,11 +13,11 @@ Working log for implementing `gobts`. Claude Code reads this at the start of eac
 
 ## Current state
 
-**Phase:** All phases complete ✅ — plus documentation-snippet integration (2026-08-20).
-**Last session:** 2026-08-20 (Session 4) — cross-port snippet data harmonization: stream topic merge, canonical Point fixtures, two new topics. See Discovered work #6.
-**Branch:** main
+**Phase:** All phases complete ✅ — plus documentation-snippet integration (2026-08-20) and the wire-format fix port from the gobspect sweep (2026-12-11).
+**Last session:** 2026-12-11 (Session 5) — interface values on the wire (decoder and encoder), hostile-input hardening, truncation semantics. See Discovered work #7 and #8.
+**Branch:** main (4 commits, not pushed — the lead reviews and pushes)
 
-**Next session:** Two decoder/API issues surfaced while writing the doc examples — see "Discovered work". Otherwise: performance (see bench/results/baseline.md) or v1 release prep.
+**Next session:** Decide the open items in Discovered work #8. Then performance (see bench/results/baseline.md) or v1 release prep.
 
 ---
 
@@ -218,11 +218,11 @@ actual source of the wrong instruction — and `docs/04-go-interop.md` gained a
 `GobObject` path, which is the variant that stays honest across all four
 languages.
 
-### 3. Two pre-existing typecheck errors in `tests/encoder.test.ts`
+### 3. Two pre-existing typecheck errors in `tests/encoder.test.ts` (fixed 2026-12-11)
 
 Lines 470 and 485: `expect(...).toEqual(...)` resolves to the `(expected:
-undefined)` overload under the current `bun-types`. Predates this session;
-`bun test` passes. Worth pinning or reworking so `bunx tsc --noEmit` is clean.
+undefined)` overload under the current `bun-types`. Fixed by passing the type
+to `decode<T>()`; `bunx tsc --noEmit` is clean.
 
 ### 4. Cross-language snippet topic contract (codepuke)
 
@@ -354,6 +354,83 @@ shows keys/values/iteration the other ports do not.
 
 Topic count is now 17: 16 − 2 stream ids + 1 merged + 2 new.
 
+### 7. Wire-format fixes ported from the gobspect sweep (fixed 2026-12-11)
+
+A bug sweep of gobspect found wire-format bugs any standalone gob reader can
+share; a probe confirmed gobts failed the headline one. Each item was checked
+against encoding/gob (Go 1.27 source) and pinned by a test that fails on the
+pre-fix code:
+
+1. **Nested interfaces (broken, fixed).** `Outer{I: Inner{J: Leaf{1}}, Tail}`
+   failed on value 0 with `field index 9 out of range for struct "Outer"`. The
+   decoder now ports `decodeTypeSequence`/`decodeInterface`: one message reader
+   per value, reloaded when it runs out; inline definitions followed by a
+   skipped chunk length; the byte count ignored. Also fixed on the way: fields
+   after an interface were silently dropped (`Tail`), non-struct concrete values
+   (`I: 42`, `[]int`, maps) failed, and a top-level interface value (type ID 8)
+   was rejected. Fixtures: `iface_*` (Go-generated, stream sidecars).
+2. **Type IDs (broken, fixed).** Out-of-int32 IDs were rounded through
+   `Number()` and accepted; reserved (< 64) and duplicate definitions were
+   accepted; a 9-byte uint decoded to a value past 2^64.
+3. **Struct field deltas (already correct for values).** Float arithmetic
+   cannot wrap, so huge deltas already failed; now compared as bigints. Wire
+   *types* were broken: an unknown field index was skipped without reading its
+   value, desynchronising the definition.
+4. **Untrusted counts (broken, fixed).** `new Array(count)` threw a raw
+   `RangeError` for 2^32 and allocated for 1e8; a count of empty structs could
+   loop on zero-byte elements. Now push-as-you-go, and an element may not start
+   at the end of a message. Not checked against the message up front: a top-level
+   slice of interfaces legitimately continues in later messages
+   (`iface_top_level_slice`). Message length capped at 1 GiB; array count must
+   equal the type's length; interface names capped at 1024 bytes.
+5. **Nesting depth (broken, fixed).** `type S []S` 100,000 deep escaped as
+   `RangeError: Maximum call stack size exceeded`. Now `maxDepth` (default
+   1000), plus a backstop that reports an engine stack overflow as
+   `GobDecodeError`. Measured: Node 24's default stack holds ~1,500 levels of the
+   deepest shape (linked list through interfaces) on a cold first decode, ~1,950
+   warm; Bun ~13,000.
+6. **Truncation (broken, fixed).** A cut mid-message threw `EndOfStreamError`,
+   and an in-message overrun did too, so `tryDecode()` reported a corrupt
+   message as end of stream. Now: clean end between values → `EndOfStreamError`;
+   partial value → `UnexpectedEndOfStreamError` (a `GobDecodeError`) with a full
+   rollback, type definitions included, so `feed()` + retry works; overrun inside
+   a complete message → `GobDecodeError`. Every fixture is cut at every offset
+   and fed a byte at a time.
+7. **Undefined type ID in a value message (already correct)** at the top level;
+   now also checked for a continuation's concrete type.
+8. **Encoder (broken, fixed).** Go rejected every interface value gobts wrote
+   (stray `0x00` after inline defs, concrete value deferred to a separate
+   message, definition re-sent on every occurrence). Ported `encodeInterface` /
+   `sendTypeDescriptor` with a writer stack; `go_verify` covers nesting,
+   collections, second occurrences, and a top-level slice of interfaces.
+   `encode()` is now staged, so a value that throws leaves the stream valid.
+
+Deliberate differences from encoding/gob: a cut between the messages of one
+value is `UnexpectedEndOfStreamError` (Go returns `io.EOF` there, a quirk);
+IDs outside int32 are rejected (Go truncates them). Kept from Go: bytes left
+in a message after its value are ignored, and a struct may end at the end of
+its message without a terminator.
+
+### 8. Open items found during the 2026-12-11 port (not done)
+
+- **Zero-value pre-population amplifies.** `_decodeStruct` creates every
+  declared field's zero value for every struct value, so a definition with N
+  fields followed by a slice of one-byte struct values costs N allocations per
+  byte. Bounded by nothing but the definition's size. Lazy zero values would
+  change `GobObject.keys()`; needs a decision.
+- **Built-in codecs throw plain `Error`** (`TimeCodec`, `UuidCodec` on a wrong
+  length or version), so a hostile stream decoded with `DEFAULT_CODECS` raises a
+  non-library error. Probably `GobDecodeError`.
+- **Wire field names become plain-object keys** in `GobObject.fields`; a
+  hostile field named `__proto__` sets that object's prototype (no global
+  pollution). `Object.create(null)` or a `Map` would close it; check what
+  `toEqual`-based tests and consumers rely on first.
+- **The encoder cannot put non-struct values in an interface** (scalars,
+  slices, maps); the decoder now reads them from Go. Would need a way to name
+  the Go type (`"int"`, `"[]int"`) in the API.
+- **codepuke:** docs pages 02, 04 and 05 changed (new prose, no new topics);
+  the maintainer runs the sync.
+
 ---
 
 ## Decisions log
@@ -425,3 +502,28 @@ Topic count is now 17: 16 − 2 stream ids + 1 merged + 2 new.
   ids survive only as history in this file).
 - Next session: nothing new — codepuke-side sync (`sources.json` + `cmd/sync`)
   still pending, as recorded in section 5.
+
+### 2026-12-11 (Session 5)
+- **Summary:** ported the gobspect sweep's wire-format fixes. Nested interface
+  values now decode (the decoder ports encoding/gob's shared-cursor
+  `decodeTypeSequence`/`decodeInterface`) and encode in a layout Go accepts (the
+  encoder ports `encodeInterface`/`sendTypeDescriptor`); type IDs, deltas,
+  counts, message length and nesting depth are validated; truncation is
+  `UnexpectedEndOfStreamError`, distinct from a clean `EndOfStreamError`. New
+  public API: `UnexpectedEndOfStreamError`, `DecodeOptions.maxDepth`,
+  `DEFAULT_MAX_DEPTH`, `MAX_MESSAGE_SIZE`.
+- Worked on: Discovered work #7 (brief from the gobspect sweep lead).
+- Completed: commits 4f9de6f (encoder), 06db3dc (decoder + hardening +
+  fixtures), c738d35 (tsc errors, Discovered work #3), 73e67ee (docs, PRD,
+  CLAUDE.md). New tests: `tests/interfaces.test.ts`,
+  `tests/robustness.test.ts`, go_verify cases `container_stream`,
+  `iface_stream`, `iface_slice_stream`; six Go-generated `iface_*` fixtures.
+  81 of the new tests fail on the pre-fix code.
+- Verified: `bun test` 407 pass / 0 fail (go_verify ran, Go 1.27 on PATH);
+  `bunx tsc --noEmit` and `bunx tsc -p tsconfig.build.json --noEmit` clean;
+  17/17 snippet markers, topic set equals the docs-referenced set; fixture
+  generator deterministic for the new fixtures (`map_int_string.gob` still
+  churns on regeneration because of Go map order — reverted, not regenerated).
+  `dist/` is gitignored and untouched.
+- Partial / blocked: nothing blocked. Open questions in Discovered work #8.
+- Next session: Discovered work #8.
