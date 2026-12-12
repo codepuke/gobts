@@ -1,4 +1,4 @@
-// Doc examples for gobts — multi-message streams.
+// Doc examples for gobts: multi-message streams.
 // The marked regions below are extracted by the codepuke sync (see CLAUDE.md
 // → "Documentation snippets") and published on the docs site. Keep them free
 // of test scaffolding: imports and assertions stay outside the markers so the
@@ -57,7 +57,7 @@ test('end-of-stream: tryDecode reports exhaustion, decode throws', () => {
   // snippet:start end-of-stream
   const dec = new GobDecoder(stream);
 
-  // tryDecode() never throws at end of stream — it reports it.
+  // tryDecode() never throws at end of stream: it reports it.
   const seen: unknown[] = [];
   while (dec.hasMore()) {
     const result = dec.tryDecode();

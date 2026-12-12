@@ -1,4 +1,4 @@
-// Doc examples for gobts — schemas and type descriptors.
+// Doc examples for gobts: schemas and type descriptors.
 // The marked regions below are extracted by the codepuke sync (see CLAUDE.md
 // → "Documentation snippets") and published on the docs site. Keep them free
 // of test scaffolding: imports and assertions stay outside the markers so the
@@ -35,7 +35,7 @@ test('schema-type-inference: derive the TypeScript type from a schema', () => {
     Age: GOB_INT,
   });
 
-  // InferSchema is type-level only — it emits no runtime code.
+  // InferSchema is type-level only: it emits no runtime code.
   //   { Name: string; Age: bigint }
   type Person = InferSchema<typeof PersonSchema>;
 

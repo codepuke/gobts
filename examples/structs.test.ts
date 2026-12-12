@@ -1,4 +1,4 @@
-// Doc examples for gobts — encoding and decoding structs.
+// Doc examples for gobts: encoding and decoding structs.
 // The marked regions below are extracted by the codepuke sync (see CLAUDE.md
 // → "Documentation snippets") and published on the docs site. Keep them free
 // of test scaffolding: imports and assertions stay outside the markers so the

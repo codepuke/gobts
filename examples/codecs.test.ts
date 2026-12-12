@@ -1,4 +1,4 @@
-// Doc examples for gobts — codecs for Go marshaler types.
+// Doc examples for gobts: codecs for Go marshaler types.
 // The marked regions below are extracted by the codepuke sync (see CLAUDE.md
 // → "Documentation snippets") and published on the docs site. Keep them free
 // of test scaffolding: imports and assertions stay outside the markers so the

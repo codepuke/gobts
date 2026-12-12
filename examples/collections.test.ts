@@ -1,4 +1,4 @@
-// Doc examples for gobts — scalars, slices, and maps.
+// Doc examples for gobts: scalars, slices, and maps.
 // The marked regions below are extracted by the codepuke sync (see CLAUDE.md
 // → "Documentation snippets") and published on the docs site. Keep them free
 // of test scaffolding: imports and assertions stay outside the markers so the
@@ -8,7 +8,7 @@ import { GOB_INT, GOB_STRING, encode, decode } from '../src/index.ts';
 
 test('encode-scalars: scalar values need no schema', () => {
   // snippet:start encode-scalars
-  // Go: 42 — top-level scalars carry their type on the wire, so no schema.
+  // Go: 42. Top-level scalars carry their type on the wire, so no schema.
   const bytes = encode(42n);
   const answer = decode<bigint>(bytes); // 42n
 
@@ -39,7 +39,7 @@ test('encode-slice: a slice round-trips with an explicit element type', () => {
 test('encode-map: a map round-trips with explicit key and element types', () => {
   // snippet:start encode-map
   // Go: map[string]int{"one": 1, "two": 2}
-  // Maps are Map instances, not plain objects — gob keys are not always strings.
+  // Maps are Map instances, not plain objects: gob keys are not always strings.
   const source = new Map<string, bigint>([
     ['one', 1n],
     ['two', 2n],
