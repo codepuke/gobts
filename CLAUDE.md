@@ -143,6 +143,8 @@ go -C tests run generate_testdata.go    # regenerate fixtures (deterministic)
 go -C tests run ./go_verify struct_simple < tests/testdata/struct_simple.gob   # manual verifier check
 ```
 
+CI (`.github/workflows/test.yml`, ubuntu-latest) runs `bun install --frozen-lockfile`, gofmt and `go -C tests vet ./...` on the Go tools, `bun test` with Go installed, and both tsc checks, on every push and pull request to `main`. Keep every command in it one you have run locally.
+
 Run `go_verify` tests early and often during encoder work. They catch symmetric bugs that TS-only round-trips will happily pass.
 
 ## Documentation snippets

@@ -756,6 +756,8 @@ Tests include four validation layers:
 3. **TS → Go cross-validation**: gobts output piped to a Go decoder; skipped (not failed) when Go is absent.
 4. **Property tests**: `fast-check` fuzzes round-trip invariants at 1000 runs per shape.
 
+CI (`.github/workflows/test.yml`) runs the tests and both type checks on every push and pull request to `main`, with Go installed, so the cross-validation always runs there.
+
 ---
 
 ## Sister libraries
