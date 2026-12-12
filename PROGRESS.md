@@ -13,11 +13,11 @@ Working log for implementing `gobts`. Claude Code reads this at the start of eac
 
 ## Current state
 
-**Phase:** All phases complete ✅ — plus documentation-snippet integration (2026-08-20), the wire-format fix port from the gobspect sweep (2026-12-11) and the cross-port decisions D1-D10, prepared as v0.1.0 (2026-12-11).
-**Last session:** 2026-12-11 (Session 6): cross-port decisions D9, D7, D3, D1, D5, D2, D6, D10. See Discovered work #9 and #10.
-**Branch:** main (11 commits ahead of origin/main, not pushed, not tagged: the lead reviews, pushes, tags v0.1.0 and attaches the tarball)
+**Phase:** All phases complete ✅ — plus documentation-snippet integration (2026-08-20), the wire-format fix port from the gobspect sweep (2026-12-11), the cross-port decisions D1-D10, and the round-2 review items (2026-12-11), prepared as v0.1.0.
+**Last session:** 2026-12-11 (Session 7): round-2 spec P1-P8, G1-G9. See Discovered work #11.
+**Branch:** main (12 commits ahead of origin/main, not pushed, not tagged: the lead reviews, pushes, tags v0.1.0 and attaches the tarball)
 
-**Next session:** Release v0.1.0 (tag, GitHub release with the tarball built from 992d2b4 or later). Then the open items in Discovered work #10, or performance (see bench/results/baseline.md).
+**Next session:** Release v0.1.0 (tag, GitHub release with the tarball rebuilt in Session 7). Then the open items in Discovered work #11, or performance (see bench/results/baseline.md).
 
 ---
 
@@ -479,20 +479,56 @@ cases where Go has to agree.
   smoke-tested with node 24 and bun 1.3 (install, run, consumer type check),
   plus a `git+file` install that ran `prepare`. Not committed, not tagged.
 
-### 10. Open items found during #9 (not done)
+### 10. Open items found during #9 (mostly resolved by #11)
 
-- **Decoded interface values lose their Go name.** They come back unwrapped
+- **Decoded interface values lose their Go name.** Resolved for structs by
+  #11 (P5, `GobObject.goName`); other values still come back unwrapped. They come back unwrapped
   (`42n`, a `GobObject` whose `type` is the unqualified name), so re-encoding
   one into an interface takes a `GobInterface` with the qualified name again.
   Returning `GobInterface` from the decoder would be a breaking change.
 - **A codec's `kind` is not checked** against the wire's marshaler kind.
+  Resolved by #11 (P8).
 - **`type S []S`** (a cycle through composites only, no struct) decodes, but
   its decoded schema throws `GobDecodeError` when read: there is no struct to
-  hang a `Schema.ref` on.
-- **The budget's cost on hostile input** is inherent to its 64 slots per byte:
+  hang a `Schema.ref` on. Resolved by #11: the schema is `undefined`, and
+  encoding such a `GobObject` is a `GobEncodeError`.
+- **The budget's cost on hostile input** is inherent to its 64 slots per byte
+  (now `DecodeOptions.zeroValueBudget`, #11 P3):
   a ~410 KB stream of tiny values against a wide definition takes ~2.6 s in
   Bun and ~3.9 s in Node before it is refused. Legitimate data near the limit:
   a slice of roughly 4,400 all-zero 300-field structs in one stream.
+
+### 11. Round-2 review items (done 2026-12-11)
+
+From the lead's round-2 spec (P1-P8, G1-G9), which built on the review of
+the three ports.
+
+- **P8** (aa6f6ef): a codec's `kind` is read both ways. The decoder applies a
+  codec only to wire values of its kind; the encoder's top-level kind comes
+  from the codec; a conflicting explicit `marshalerKind` is a
+  `GobEncodeError`. G1 (`time.Time` implements both interfaces) with it.
+- **G9** (79ae321): Encoding and Decoding is page 01, Schemas and Types 02.
+- **type S []S** (a78a1c8): `GobObject.schema` is `undefined` rather than a
+  throwing getter; encoding it is a `GobEncodeError`. Fixture
+  `struct_slice_cycle`.
+- **P5** (b98d800): `GobObject.goName`, the interface name order (goName,
+  then the registry, then the bare name), `register()` keyed by the schema's
+  name. Fixtures `iface_any_point`, `iface_any_ptr_point` (fresh process,
+  `gob.Register(&Point{})`); go_verify `iface_types`, `iface_types_ptr`.
+- **P3** (2288170): `DecodeOptions.zeroValueBudget` and
+  `DEFAULT_ZERO_VALUE_BUDGET`. Fixtures `zero_value_budget_fits` and
+  `zero_value_budget_exceeds` (5,156 and 5,157 all-zero `Wide300`), byte for
+  byte the same as pygob's and gobdotnet's. The arithmetic is in
+  `tests/generate_testdata.go`.
+- **P1** (bc57895): marshaler values without a name, documented with the
+  manual codec route; fixture `time_unnamed` (fresh process).
+- **P4, G6, G7** (1f66c19), **P2, G4, P6** (9b60524), **G2, G5** (9e45ab9),
+  README (86ae62e), **P7** (d5a7de0, and in each docs commit): limits table,
+  re-measured performance, overview, errors table, type ID 64/65,
+  cross-links, no em-dashes.
+- Open: `package.json` has no top-level `types`/`main` (only `exports`), so
+  consumers on `moduleResolution: "node"` (node10) find no types. Not in the
+  accepted list; left for the lead.
 
 ---
 
@@ -511,6 +547,13 @@ cases where Go has to agree.
 - **2026-12-11 (D1)**: The hostile-input test uses a 20,000-field definition rather than the spec's example of 50,000, to keep the run under a second in Bun; it exercises the same bound.
 - **2026-12-11 (D2)**: The decoder keeps returning interface values unwrapped; `GobInterface` is encode-side only.
 - **2026-12-11 (D10)**: The Go tooling's module path is `gobts/tests`, not a URL, so nothing can mistake it for an importable module.
+- **2026-12-11 (round 2, P3)**: `zeroValueBudget` accepts a non-negative integer or `Infinity`; a fraction is a `RangeError` too (the spec named negative and NaN), since a fractional rate would make the budget fractional for no use. `Infinity` skips the arithmetic (`Infinity * 0` is NaN).
+- **2026-12-11 (round 2, P3)**: The shared threshold N is 5,156: 1,048,576 + 64 x (13 + 2,612 + N + 6) - 300 x N >= 0 holds up to N = 5,156.6. The fixtures come from a fresh Go process (`generate_testdata -fresh <name>`), so their type IDs are 64 and 65 like the siblings', and they carry the siblings' names.
+- **2026-12-11 (round 2, P8)**: An explicit `marshalerKind` that differs from the codec's kind throws rather than winning, since Go would reject the bytes; a `GobEncoded` keeps its own kind unless `marshalerKind` overrides it.
+- **2026-12-11 (round 2, P5)**: When a `GobObject` in an interface slot has neither `goName` nor a registered name, the encoder writes its bare type name, which Go reads only after `gob.RegisterName`. An empty name is a `GobEncodeError`.
+- **2026-12-11 (round 2, P5)**: `register(goName, schema)` is keyed by `schema.name`, so a `GobObject` whose `type` is that name finds it; test fixtures now use bare names (`'Point'`, not `'main.Point'`) for `GobObject.type`.
+- **2026-12-11 (round 2, G6)**: Performance numbers re-measured under Bun 1.3.13; the 1000-Point decode is ~440 µs on the round-1 code too, so the older 318 µs was from an earlier build. The 2x-of-JSON target is no longer claimed in the user docs; the PRD keeps its original target as history.
+- **2026-12-11 (round 2, G2)**: The errors table lists `TypeError` and `RangeError` as JavaScript's own errors for values that do not fit their field type, since gobts does not validate values against schemas.
 
 ---
 
@@ -621,3 +664,20 @@ cases where Go has to agree.
   session scratchpad.
 - Partial / blocked: nothing. Not pushed, not tagged, no release created.
 - Next session: release v0.1.0; then Discovered work #10.
+
+### 2026-12-11 (Session 7)
+- Worked on: the round-2 spec (spec_round2.md, triage.md, the gobts review
+  report). See Discovered work #11 for the items and commits.
+- Completed: P1-P8, G1-G9 and `type S []S`. New fixtures `struct_slice_cycle`,
+  `iface_any_point`, `iface_any_ptr_point`, `time_unnamed`,
+  `zero_value_budget_fits`, `zero_value_budget_exceeds`; the generator's
+  `-fresh` mode re-runs itself for fixtures that need a fresh Go process. New
+  API: `GobObject.goName`, `DecodeOptions.zeroValueBudget`,
+  `DEFAULT_ZERO_VALUE_BUDGET`.
+- Verified: `bun test` 519 pass / 0 fail with go_verify; both tsc checks
+  clean; `go -C tests vet ./...` and gofmt clean; the generator is
+  deterministic; 17/17 snippet markers, topic set unchanged and equal to the
+  docs references; relative links and anchors in README and docs resolve.
+- Release assets rebuilt in the session scratchpad.
+- Partial / blocked: nothing. Not pushed, not tagged, no release created.
+- Next session: release v0.1.0; then the open items in #10 and #11.

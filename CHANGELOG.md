@@ -27,6 +27,13 @@ npm registry; see the README.
   definitions they need sit inside the value, a top-level interface value (type
   ID 8) spans messages, and interfaces nest. Decoding an interface needs no
   registration.
+- A struct decoded from an interface slot keeps the name Go registered its
+  type under as `GobObject.goName` (`"main.Point"`, or `"*main.Point"` after
+  `gob.Register(&Point{})`), so it re-encodes into the same interface without
+  setup. For a `GobObject` in an interface slot the encoder uses its `goName`,
+  then the name registered with `encoder.register(goName, schema)`, which is
+  keyed by the schema's name, then the bare type name. It takes the object's
+  own schema, falling back to the registered one.
 - `GobInterface(goName, type, value)` puts any value in an interface position,
   not only a struct: `new GobInterface('int', GOB_INT, 42n)`,
   `new GobInterface('map[string]int', MapOf(GOB_STRING, GOB_INT), m)`. On its
@@ -34,13 +41,15 @@ npm registry; see the README.
   type `any`. A nil interface is `null` both ways, map keys included.
 - Recursive types encode: `Schema.ref(() => NodeSchema)` lets a schema refer to
   itself or to a schema declared later. The encoder gives a type its ID before
-  describing its fields, so each type is defined once, as Go does.
+  describing its fields, so each type is defined once, as Go does. A type that
+  contains itself through slices, arrays or maps alone (`type S []S`) decodes,
+  but no `Schema` can describe it: a decoded struct holding one has an
+  undefined `schema`, and encoding it is a `GobEncodeError`.
 - Type names follow Go: a struct first reached as a map key or array element,
   or a marshaler sent through a pointer, has no name on the wire, and a decoded
   type without a name re-encodes without one.
-- User type IDs start at 65. Go's `firstUserId` is 64 and a fresh Go process
-  gives its first type ID 64; the difference is harmless, since IDs are
-  per-stream labels.
+- User type IDs start at 65. A fresh Go process gives its first type ID 64;
+  the difference is harmless, since IDs are per-stream labels.
 
 ### Marshalers and codecs
 
@@ -48,6 +57,16 @@ npm registry; see the README.
   decodes to `GobEncoded`, which records which of the three it was (`kind`).
   The encoder writes a `GobEncoded` back verbatim, bypassing any codec, so an
   unknown marshaler value round-trips byte for byte.
+- A codec's `kind` is read both ways. The decoder applies a codec only to
+  values of its kind and leaves any other as `GobEncoded`; the encoder writes
+  a codec's values as its kind, so `encode(id, { marshalerType: 'UUID' })`
+  writes a `BinaryMarshaler` value, and naming a different `marshalerKind` is
+  a `GobEncodeError`. `time.Time` implements both `GobEncoder` and
+  `BinaryMarshaler`; gob uses `GobEncoder`, so `TimeCodec` is a `'gob'` codec.
+- Codecs are looked up by the wire's type name. A marshaler value Go sent
+  without one (behind a pointer, in a map or array, and so on) stays
+  `GobEncoded` with `typeName` `''`; decode its `data` with the codec by
+  hand.
 - A decoded struct carries a schema that describes its marshaler fields as
   marshalers, so a decoded `Event{At time.Time, ID uuid.UUID}` re-encodes into
   a stream Go reads, with or without codecs.
@@ -82,10 +101,15 @@ never a raw `RangeError` or stack overflow.
 - Nesting is limited to `DecodeOptions.maxDepth` (default
   `DEFAULT_MAX_DEPTH`, 1000), with a backstop for the engine's own stack.
 - The struct fields a decoder fills with zero values are paid for out of one
-  budget per decoder: 1,048,576 to start, plus 64 for every byte of every
-  message read. A wide definition followed by many tiny values cannot make
-  decoding cost more than the stream's size allows. Real data, mostly-zero
-  wide structs included, stays well inside it.
+  zero-value budget per decoder: 1,048,576 to start, plus
+  `DecodeOptions.zeroValueBudget` (default `DEFAULT_ZERO_VALUE_BUDGET`, 64)
+  for every byte of every message body read, less each struct value's field
+  count. A wide definition followed by many tiny values cannot make decoding
+  cost more than the stream's size allows. Only nearly all-zero wide structs
+  come near it: a top-level slice of 5,156 all-zero 300-field structs
+  decodes, and 5,157 do not, as in pygob and gobdotnet. `0` allows the floor
+  alone, `Infinity` turns the check off, and a negative, fractional or NaN
+  value is a `RangeError`.
 - A field named `__proto__` is an ordinary field.
 - A stream cut off between values raises `EndOfStreamError`; one cut inside a
   value raises `UnexpectedEndOfStreamError` and rolls the decoder back, type

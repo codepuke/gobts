@@ -1,6 +1,6 @@
 /**
  * Benchmarks: gobts encode/decode vs JSON.stringify/parse.
- * Target: within 2× of JSON for scalars, collections, and mixed payloads.
+ * Results are in docs/05-limitations.md#performance.
  * Run: bun bench/index.bench.ts
  */
 import { bench, run } from 'mitata';
