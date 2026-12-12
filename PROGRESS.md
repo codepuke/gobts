@@ -13,11 +13,11 @@ Working log for implementing `gobts`. Claude Code reads this at the start of eac
 
 ## Current state
 
-**Phase:** All phases complete ✅ — plus documentation-snippet integration (2026-08-20), the wire-format fix port from the gobspect sweep (2026-12-11), the cross-port decisions D1-D10, and the round-2 review items (2026-12-11), prepared as v0.1.0.
-**Last session:** 2026-12-11 (Session 7): round-2 spec P1-P8, G1-G9. See Discovered work #11.
-**Branch:** main (12 commits ahead of origin/main, not pushed, not tagged: the lead reviews, pushes, tags v0.1.0 and attaches the tarball)
+**Phase:** All phases complete ✅, plus documentation-snippet integration (2026-08-20), the wire-format fix port from the gobspect sweep (2026-12-11), the cross-port decisions D1-D10, the round-2 review items (released as v0.1.0), and the round-3 items N1-N10 (2026-12-11), prepared as v0.2.0.
+**Last session:** 2026-12-11 (Session 8): round-3 rulings N4, N2, N1, N10, N8, N3. See Discovered work #12.
+**Branch:** main (6 commits ahead of origin/main, not pushed, not tagged: the lead reviews, pushes, tags v0.2.0 and rebuilds the release tarball)
 
-**Next session:** Release v0.1.0 (tag, GitHub release with the tarball rebuilt in Session 7). Then the open items in Discovered work #11, or performance (see bench/results/baseline.md).
+**Next session:** Release v0.2.0 (tag, GitHub release with the `npm pack` tarball, its sha256, and the CHANGELOG section as the notes); watch the first CI run. Then Discovered work #13.
 
 ---
 
@@ -479,24 +479,32 @@ cases where Go has to agree.
   smoke-tested with node 24 and bun 1.3 (install, run, consumer type check),
   plus a `git+file` install that ran `prepare`. Not committed, not tagged.
 
-### 10. Open items found during #9 (mostly resolved by #11)
+### 10. Open items found during #9 (resolved by #11 and #12)
 
-- **Decoded interface values lose their Go name.** Resolved for structs by
-  #11 (P5, `GobObject.goName`); other values still come back unwrapped. They come back unwrapped
-  (`42n`, a `GobObject` whose `type` is the unqualified name), so re-encoding
-  one into an interface takes a `GobInterface` with the qualified name again.
-  Returning `GobInterface` from the decoder would be a breaking change.
+- ~~**Decoded interface values lose their Go name.**~~ Resolved for structs by
+  #11 (P5, `GobObject.goName`), and for every value by #12 (N1, 9c61291):
+  `DecodeOptions.wrapInterfaces` returns each interface value as a
+  `GobInterface`, opt-in, so the default is not a breaking change.
 - **A codec's `kind` is not checked** against the wire's marshaler kind.
   Resolved by #11 (P8).
-- **`type S []S`** (a cycle through composites only, no struct) decodes, but
+- ~~**`type S []S`**~~ (a cycle through composites only, no struct) decodes, but
   its decoded schema throws `GobDecodeError` when read: there is no struct to
-  hang a `Schema.ref` on. Resolved by #11: the schema is `undefined`, and
-  encoding such a `GobObject` is a `GobEncodeError`.
-- **The budget's cost on hostile input** is inherent to its 64 slots per byte
+  hang a `Schema.ref` on. #11 made the schema `undefined`; #12 (N2, 1e49bc9)
+  resolved it: `SliceOf(() => S)` describes it, the decoder builds such
+  descriptors, and the value re-encodes.
+- ~~**The budget's cost on hostile input**~~ is inherent to its 64 slots per byte
   (now `DecodeOptions.zeroValueBudget`, #11 P3):
   a ~410 KB stream of tiny values against a wide definition takes ~2.6 s in
   Bun and ~3.9 s in Node before it is refused. Legitimate data near the limit:
   a slice of roughly 4,400 all-zero 300-field structs in one stream.
+  Closed by #12 (N3, no code): those figures were measured after D1, so they
+  already include per-type zero templates (`ZeroTemplate` and `copyTemplate`,
+  src/decoder.ts:137-161; used in `_decodeStruct`, :623; built by
+  `_zeroTemplate` and `_zeroValue`, :744-797). What is left is one slot per
+  declared field per value, which only a shared-template overlay (store the
+  sent fields, read the rest from the template) would remove: the "lazy"
+  variant D1 rejected, which breaks object semantics. This also closes the
+  round-2 "lazy shared zero templates" deferral.
 
 ### 11. Round-2 review items (done 2026-12-11)
 
@@ -526,9 +534,54 @@ the three ports.
   README (86ae62e), **P7** (d5a7de0, and in each docs commit): limits table,
   re-measured performance, overview, errors table, type ID 64/65,
   cross-links, no em-dashes.
-- Open: `package.json` has no top-level `types`/`main` (only `exports`), so
-  consumers on `moduleResolution: "node"` (node10) find no types. Not in the
-  accepted list; left for the lead.
+- ~~Open: `package.json` has no top-level `types`/`main` (only `exports`), so
+  consumers on `moduleResolution: "node"` (node10) find no types.~~ Resolved
+  by the lead in 9e25a0e (v0.1.0).
+
+### 12. Round-3 items (done 2026-12-11)
+
+From the lead's round-3 spec (spec_ports3.md) and the judge's rulings
+(judge_ports3.md), which override it. gobts's order: N4, N2, N1, N10, N8;
+N3 needed no code.
+
+- **N4** (074e14c): an absent array field decodes to `null` (Go omits an
+  array field only as a nil `*[N]T`), and the encoder throws `GobEncodeError`
+  naming the type's length and the count for an array of any other length,
+  wherever it is. An array field is omitted only when null. Fixture
+  `struct_array_fields`; go_verify `array_fields`.
+- **N2** (1e49bc9): `SliceOf(() => S)`, `ArrayOf(() => A, n)`,
+  `MapOf(key, () => M)`, type `ElemType`; the element is a getter that
+  resolves once. The decoder's `WireSchemas` caches one descriptor per type
+  ID, a collection before its element, so `type S []S` describes itself;
+  `Indescribable` is gone and a decoded `GobObject.schema` is never
+  undefined. The encoder's `_typeSignature` names a collection it re-enters
+  by identity, and a collection gets its ID before its element. Fixtures
+  `cycle_fields`, `cycle_top_level`; go_verify `slice_cycle`,
+  `cycle_fields`, `cycle_top_level`.
+- **N1** (9c61291): `DecodeOptions.wrapInterfaces`; every non-nil interface
+  value decodes to `GobInterface(name as sent, cached descriptor, value)`,
+  structs included. Fixtures `iface_wrap_fields`, `iface_wrap_top_level`
+  (fresh processes) and `map_any_typed`; go_verify `box_typed`, `any_typed`,
+  `map_any_typed` print `%T`, so a changed type fails the round trip.
+- **N10** (bbd7953): `.github/workflows/test.yml`; every command run locally
+  in a clean clone; actionlint 1.7.12 clean.
+- **N8** (0b6bec5): CHANGELOG `## v0.2.0`, package.json 0.2.0, install
+  snippets; #11's package.json item marked resolved. Release assets left to
+  the lead.
+- **N3**: closed without code (see #10).
+- codepuke: docs pages 00, 01, 02, 04 and 05 changed; no topic or marker
+  changed (17/17 markers, topic set equal to the docs references). The
+  maintainer runs the sync.
+
+### 13. Open items found during #12
+
+- **Without `wrapInterfaces`, an interface value whose concrete type ID is 8
+  (the interface type itself) decodes**, as the nested interface value it
+  holds. Go rejects such a stream (a registered type is never an interface).
+  With the option it is a `GobDecodeError`. Left alone: a behaviour change
+  outside the rulings. Repro: the stream `0d 10 00 06 6d 61 69 6e 2e 58 10
+  02 00 00` (a top-level interface named `main.X`, concrete type 8, holding
+  a nil interface) decodes to `null` with the default options.
 
 ---
 
@@ -554,6 +607,14 @@ the three ports.
 - **2026-12-11 (round 2, P5)**: `register(goName, schema)` is keyed by `schema.name`, so a `GobObject` whose `type` is that name finds it; test fixtures now use bare names (`'Point'`, not `'main.Point'`) for `GobObject.type`.
 - **2026-12-11 (round 2, G6)**: Performance numbers re-measured under Bun 1.3.13; the 1000-Point decode is ~440 µs on the round-1 code too, so the older 318 µs was from an earlier build. The 2x-of-JSON target is no longer claimed in the user docs; the PRD keeps its original target as history.
 - **2026-12-11 (round 2, G2)**: The errors table lists `TypeError` and `RangeError` as JavaScript's own errors for values that do not fit their field type, since gobts does not validate values against schemas.
+- **2026-12-11 (round 3, N4)**: The array length error reads "array value needs exactly N elements, its type's length, got M". `[]` for an array field is no longer silently omitted: Go would read it as an array of zeros, so it is an error like any other count.
+- **2026-12-11 (round 3, N2)**: The decoder builds its collection descriptors with the public factories and an element function, and sets the element right after caching the descriptor, so a definition that cannot be described fails while the descriptor is built (a `GobDecodeError`), never later in a getter. A failed build caches nothing, and descriptors built during a `decode()` that is rolled back are forgotten with the types, so a retried value cannot meet a stale descriptor.
+- **2026-12-11 (round 3, N2)**: Cyclic collection descriptors are keyed by identity, so two separately built descriptors of one Go type get two type IDs in one stream. That is valid gob and Go reads it. Go also reads a top-level `[]S`, which is what `encode(s, { elemType: S })` writes, into an `S`.
+- **2026-12-11 (round 3, N2)**: A hostile map type whose key type contains the map is a `GobDecodeError` when described; Go map keys cannot contain their map.
+- **2026-12-11 (round 3, N1)**: With `wrapInterfaces`, the value is decoded before its descriptor is built, so a corrupt value reports the same error as without the option. A non-boolean `wrapInterfaces` is a `RangeError`, like the other options. The encoder's top-level inference treats a `GobInterface` as `GOB_INTERFACE`, so a decoded `[]any` or `map[any]T` re-encodes with no options.
+- **2026-12-11 (round 3, N1)**: The fixtures that register types (`iface_wrap_fields`, `iface_wrap_top_level`) come from fresh processes; `map_any_typed` needs only Go's built-in names, so it is appended to the main run with `genSorted`. The Go types are `Celsius`, `Box{V any}`, and for N2 `SM map[string]SM`, `SA [2][]SA` and `Cycles{S; M SM; A SA}` (the generator already had `M` and `A`).
+- **2026-12-11 (round 3, N10)**: CI pins Go 1.27.x and Bun 1.3.13, the toolchains the suite was run with locally, rather than `tests/go.mod`'s `go 1.21`. It builds go_verify once before the tests (Bun's default 5 s per-test timeout cannot be raised in bunfig.toml).
+- **2026-12-11 (round 3, N8)**: The version bump and install snippets were done here, as the lead's brief for this round asked; the tag and the release tarball are the lead's.
 
 ---
 
@@ -681,3 +742,27 @@ the three ports.
 - Release assets rebuilt in the session scratchpad.
 - Partial / blocked: nothing. Not pushed, not tagged, no release created.
 - Next session: release v0.1.0; then the open items in #10 and #11.
+
+### 2026-12-11 (Session 8)
+- Worked on: the round-3 rulings for gobts (judge_ports3.md over
+  spec_ports3.md), in the order N4, N2, N1, N10, N8, with N3 closed. See
+  Discovered work #12.
+- Completed: commits 074e14c (N4), 1e49bc9 (N2), 9c61291 (N1), bbd7953 (N10),
+  0b6bec5 (N8), and this PROGRESS update. New test files `tests/arrays.test.ts`
+  and `tests/wrapinterfaces.test.ts`; N2 tests in `tests/recursive.test.ts`;
+  hostile-descriptor tests and a `wrapInterfaces` fuzz run in
+  `tests/robustness.test.ts`. New fixtures `struct_array_fields`,
+  `cycle_fields`, `cycle_top_level`, `map_any_typed`, `iface_wrap_fields`,
+  `iface_wrap_top_level`; go_verify cases `array_fields`, `slice_cycle`,
+  `cycle_fields`, `cycle_top_level`, `box_typed`, `any_typed`,
+  `map_any_typed`. New API: `DecodeOptions.wrapInterfaces`, element type
+  functions for `SliceOf`/`MapOf`/`ArrayOf`, `ElemType`.
+- Verified: `bun test` 568 pass / 0 fail with go_verify (Go 1.27.5); both tsc
+  checks clean; `go -C tests vet ./...` and gofmt clean; the generator is
+  deterministic (regenerating changes no fixture); 17/17 snippet markers,
+  topic set unchanged; every CI command run in a clean clone; actionlint
+  clean. One run of eight under heavy machine load had one failing test that
+  did not recur (most likely a go_verify call past Bun's 5 s default).
+- Partial / blocked: nothing. Not pushed, not tagged; release assets not
+  rebuilt (the lead's).
+- Next session: release v0.2.0; then #13.
