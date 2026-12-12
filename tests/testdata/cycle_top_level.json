@@ -1,0 +1,25 @@
+{
+  "type": "stream",
+  "values": [
+    [
+      null,
+      [
+        null
+      ]
+    ],
+    {
+      "a": {
+        "b": {}
+      }
+    },
+    [
+      null,
+      [
+        [
+          null,
+          null
+        ]
+      ]
+    ]
+  ]
+}

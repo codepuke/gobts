@@ -111,10 +111,18 @@ type Bag struct {
 	ByName map[string]interface{}
 }
 
-// S contains itself through a slice alone, with no struct in the cycle, so no
-// Schema can describe it; W holds one.
+// S contains itself through a slice alone, with no struct in the cycle; W
+// holds one. SM and SA contain themselves through a map and through an array
+// of slices, and Cycles holds one of each.
 type S []S
 type W struct{ X S }
+type SM map[string]SM
+type SA [2][]SA
+type Cycles struct {
+	S S
+	M SM
+	A SA
+}
 
 // TimeEvent holds a time.Time through a pointer and as a value. In a process
 // that has encoded neither before, gob sends time.Time without its name for
@@ -629,6 +637,15 @@ func main() {
 		ArrPtr{A: &[3]int{}, B: 7},
 		ArrVal{B: 7},
 	})
+
+	// --- Types that contain themselves through collections alone ---
+	// In a struct, and at the top level. A nil S or SA element and an empty
+	// SM come back from Go as they were, so the round trip check holds.
+	cycleS := S{nil, S{nil}}
+	cycleM := SM{"a": SM{"b": SM{}}}
+	cycleA := SA{nil, []SA{{nil, nil}}}
+	genStream(dir, "cycle_fields", []interface{}{Cycles{S: cycleS, M: cycleM, A: cycleA}})
+	genStream(dir, "cycle_top_level", []interface{}{cycleS, cycleM, cycleA})
 
 	fmt.Println("Done generating test data.")
 }

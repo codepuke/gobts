@@ -43,6 +43,9 @@ export class GobEncoder {
   // Keys for schemas with an empty name, which Go sends for a struct type
   // first reached as a map key or element: one per Schema object.
   private readonly _unnamed: WeakMap<Schema, string>;
+  // Keys for collection descriptors that contain themselves: one per object.
+  private readonly _cyclic = new WeakMap<GobFieldType, string>();
+  private _nextCyclic = 0;
   // Collection / marshaler signature → assigned type ID.
   private readonly _collectionRegistry: Map<string, number>;
   // Schema name (the Go type's unqualified name, as in GobObject.type) → the
@@ -606,9 +609,8 @@ export class GobEncoder {
     if (f.kind === 'primitive') return f.typeId;
     if (f.kind === 'semantic') return this._typeIdOf(f.wire);
     if (f.kind === 'struct') return this._structTypeId(f.schema);
-    if (f.kind === 'slice') return this._collectionTypeId(this._sliceSignature(f.elem), f.elem, null);
-    if (f.kind === 'array') return this._collectionTypeId(this._arraySignature(f.elem, f.length), f.elem, null);
-    if (f.kind === 'map') return this._collectionTypeId(this._mapSignature(f.key, f.elem), f.elem, f.key);
+    if (f.kind === 'slice' || f.kind === 'array') return this._collectionTypeId(this._typeSignature(f), f.elem, null);
+    if (f.kind === 'map') return this._collectionTypeId(this._typeSignature(f), f.elem, f.key);
     if (f.kind === 'marshaler') return this._marshalerTypeId(f.typeName, f.marshalerKind);
 
     throw new GobEncodeError(`_typeIdOf: unsupported field type kind "${(f as {kind:string}).kind}"`);
@@ -640,6 +642,10 @@ export class GobEncoder {
     return typeId;
   }
 
+  /**
+   * A collection type gets its ID before its element type does, as in Go, so
+   * an element that leads back to the collection (`type S []S`) finds it.
+   */
   private _collectionTypeId(sig: string, elemType: GobFieldType, keyType: GobFieldType | null): number {
     const existing = this._collectionRegistry.get(sig);
     if (existing !== undefined) return existing;
@@ -843,28 +849,40 @@ export class GobEncoder {
   // Collection signature strings
   // ---------------------------------------------------------------------------
 
-  private _sliceSignature(elem: GobFieldType): string {
-    return `slice:${this._typeSignature(elem)}`;
-  }
-
-  private _arraySignature(elem: GobFieldType, len: number): string {
-    return `array:${this._typeSignature(elem)}:${len}`;
-  }
-
-  private _mapSignature(key: GobFieldType, elem: GobFieldType): string {
-    return `map:${this._typeSignature(key)}:${this._typeSignature(elem)}`;
-  }
-
-  private _typeSignature(ft: GobFieldType): string {
+  /**
+   * A string naming a field type, equal for separately built descriptors of
+   * one Go type, which then share a type ID. A collection met again while its
+   * own signature is being built contains itself (`type S []S`), and is named
+   * by identity there, like an unnamed schema: so the signature is finite,
+   * and it differs between separately built cyclic descriptors.
+   */
+  private _typeSignature(ft: GobFieldType, open?: Set<GobFieldType>): string {
     const f = ft as GobFieldType;
     if (f.kind === 'primitive') return String(f.typeId);
-    if (f.kind === 'semantic') return this._typeSignature(f.wire);
+    if (f.kind === 'semantic') return this._typeSignature(f.wire, open);
     if (f.kind === 'struct') return `s:${this._schemaKey(f.schema)}`;
-    if (f.kind === 'slice') return `slice:${this._typeSignature(f.elem)}`;
-    if (f.kind === 'array') return `array:${this._typeSignature(f.elem)}:${f.length}`;
-    if (f.kind === 'map') return `map:${this._typeSignature(f.key)}:${this._typeSignature(f.elem)}`;
     if (f.kind === 'marshaler') return `m:${f.marshalerKind}:${f.typeName}`;
-    return 'unknown';
+    if (f.kind !== 'slice' && f.kind !== 'array' && f.kind !== 'map') return 'unknown';
+    if (open?.has(f)) return this._cyclicKey(f);
+    const inner = open ?? new Set<GobFieldType>();
+    inner.add(f);
+    let sig: string;
+    if (f.kind === 'slice') sig = `slice:${this._typeSignature(f.elem, inner)}`;
+    else if (f.kind === 'array') sig = `array:${this._typeSignature(f.elem, inner)}:${f.length}`;
+    else sig = `map:${this._typeSignature(f.key, inner)}:${this._typeSignature(f.elem, inner)}`;
+    inner.delete(f);
+    return sig;
+  }
+
+  /** The identity key of a collection descriptor that contains itself. */
+  private _cyclicKey(ft: GobFieldType): string {
+    let key = this._cyclic.get(ft);
+    if (key === undefined) {
+      // Starts with a character no other signature can.
+      key = `@${this._nextCyclic++}`;
+      this._cyclic.set(ft, key);
+    }
+    return key;
   }
 }
 
@@ -878,14 +896,9 @@ function checkArrayLength(arr: readonly unknown[], length: number): void {
   }
 }
 
-/**
- * The error for a GobObject the encoder has no schema for. A decoded struct
- * has one unless its type holds a type that contains itself through slices,
- * arrays or maps alone.
- */
+/** The error for a GobObject the encoder has no schema for: one constructed without one. */
 function noSchema(obj: GobObject): GobEncodeError {
   return new GobEncodeError(
-    `GobObject "${obj.type}" has no schema: pass one to its constructor, new GobObject(type, fields, schema). ` +
-      'A decoded struct has none when its type holds a type that contains itself through slices, arrays or maps alone, such as Go\'s type S []S',
+    `GobObject "${obj.type}" has no schema: pass one to its constructor, new GobObject(type, fields, schema)`,
   );
 }

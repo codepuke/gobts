@@ -464,6 +464,48 @@ describe('undefined type IDs', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Descriptors of hostile types: GobObject.schema is built from the stream's
+// definitions, which a decoded value need not have exercised.
+// ---------------------------------------------------------------------------
+
+describe('descriptors of hostile types', () => {
+  /** A struct Box{M} with M of type `field`, its definitions, and an empty Box value. */
+  function boxOf(field: bigint, ...defs: Uint8Array[]): GobObject {
+    const bytes = stream(...defs, def(70n, w => structType(w, 70n, 'Box', [['M', field]])), body(w => { w.writeInt(70n); w.writeUInt(0n); }));
+    return new GobDecoder(bytes).decode<GobObject>();
+  }
+
+  test('a map whose key type contains the map is a GobDecodeError, not a stack overflow', () => {
+    const box = boxOf(65n, def(65n, w => mapType(w, 65n, 65n, INT)));
+    expect(() => box.schema).toThrow(GobDecodeError);
+    expect(() => box.schema).toThrow(/key type contains the map/);
+  });
+
+  test('a field of a type never defined is a GobDecodeError each time, nothing half-built kept', () => {
+    // Box.M is a []T for a T that was never defined; the value omits M.
+    const box = boxOf(65n, def(65n, w => sliceType(w, 65n, 99n)));
+    expect(box.get('M')).toEqual([]);
+    expect(() => box.schema).toThrow(GobDecodeError);
+    expect(() => box.schema).toThrow(/type ID 99/);
+  });
+
+  test('a chain of 20,000 slice types describes without overflowing, or fails with GobDecodeError', () => {
+    const n = 20_000;
+    const defs: Uint8Array[] = [];
+    for (let i = 0; i < n; i++) {
+      const id = BigInt(100 + i);
+      defs.push(def(id, w => sliceType(w, id, i === n - 1 ? INT : id + 1n)));
+    }
+    const box = boxOf(100n, ...defs);
+    try {
+      expect(box.schema!.fields[0]![1].kind).toBe('slice');
+    } catch (e) {
+      expect(e).toBeInstanceOf(GobDecodeError);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Fuzz: mutated fixtures and random bytes only ever raise library errors
 // ---------------------------------------------------------------------------
 

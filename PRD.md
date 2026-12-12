@@ -280,10 +280,13 @@ export const GOB_INTERFACE: GobFieldType;
 // Well-known semantic type:
 export const GOB_DURATION: GobFieldType;   // bigint (ns) on the wire, no conversion on decode
 
-// Composite factories:
-export function SliceOf(elem: GobFieldType): GobFieldType;
-export function MapOf(key: GobFieldType, value: GobFieldType): GobFieldType;
-export function ArrayOf(elem: GobFieldType, length: number): GobFieldType;
+// Composite factories. The element type may be a function, called once when
+// first needed, so a collection can contain itself: const S: SliceField =
+// SliceOf(() => S) is Go's type S []S. A map key cannot be a function.
+export type ElemType = GobFieldType | (() => GobFieldType);
+export function SliceOf(elem: ElemType): SliceField;
+export function MapOf(key: GobFieldType, value: ElemType): MapField;
+export function ArrayOf(elem: ElemType, length: number): ArrayField;
 // (A Schema instance is itself a GobFieldType — use it directly for nested structs.)
 
 // Marshaler field types (for time.Time, uuid.UUID, etc.):
@@ -348,9 +351,9 @@ export class GobObject {
    * Full field schema — enables re-encoding without additional setup. For a
    * decoded struct the decoder passes a function, and the schema is built from
    * the wire type the first time it is read (marshaler fields become
-   * `Marshaler(name, kind)`), then cached per type ID. Undefined for a type
-   * holding one that contains itself through slices, arrays or maps alone
-   * (`type S []S`), which no Schema describes.
+   * `Marshaler(name, kind)`), then cached per type ID. A slice, map or array
+   * that contains itself (`type S []S`) is a descriptor whose element leads
+   * back to itself. Undefined only for an object constructed without one.
    */
   get schema(): Schema | undefined;
   /** Plain object of field values. Readonly. */

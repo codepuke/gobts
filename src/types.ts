@@ -229,9 +229,9 @@ export class GobObject {
   /**
    * The struct's schema: the one passed to the constructor, or, for a decoded
    * struct, the one its wire type describes, with marshaler fields as
-   * `Marshaler(name, kind)`. Undefined for a decoded struct whose type holds
-   * one that contains itself through slices, arrays or maps alone (Go's
-   * `type S []S`), which a `Schema` cannot describe.
+   * `Marshaler(name, kind)`, and a slice, map or array that contains itself
+   * (Go's `type S []S`) as a descriptor whose element leads back to itself.
+   * Undefined only for an object constructed without one.
    */
   get schema(): Schema | undefined {
     if (typeof this.#schema === 'function') this.#schema = this.#schema();
@@ -325,16 +325,62 @@ export const GOB_DURATION = { kind: 'primitive' as const, typeId: 2 as const };
 // Composite factories
 // ---------------------------------------------------------------------------
 
-export function SliceOf(elem: GobFieldType): SliceField {
-  return { kind: 'slice', elem };
+/**
+ * The element type of a collection, or a function returning it, called the
+ * first time the element type is needed. The function form lets a slice, map
+ * or array contain itself, as Go's `type S []S` does:
+ *
+ * ```ts
+ * const S: SliceField = SliceOf(() => S);
+ * const M: MapField = MapOf(GOB_STRING, () => M);
+ * const A: ArrayField = ArrayOf(() => SliceOf(A), 2); // type A [2][]A
+ * ```
+ *
+ * The explicit type is needed because TypeScript cannot infer the type of a
+ * constant from an initializer that refers to the constant itself.
+ */
+export type ElemType = GobFieldType | (() => GobFieldType);
+
+/**
+ * A function returning what `get` returns, calling `get` once, the first time
+ * it is called.
+ */
+function once(get: () => GobFieldType): () => GobFieldType {
+  let resolved: GobFieldType | undefined;
+  return () => {
+    if (resolved === undefined) {
+      const ft = get();
+      if (ft === undefined || ft === null) {
+        throw new TypeError('the element type function of a SliceOf, MapOf or ArrayOf returned no field type');
+      }
+      resolved = ft;
+    }
+    return resolved;
+  };
 }
 
-export function MapOf(key: GobFieldType, elem: GobFieldType): MapField {
-  return { kind: 'map', key, elem };
+/** A Go slice, `[]T`. `elem` may be a function: see `ElemType`. */
+export function SliceOf(elem: ElemType): SliceField {
+  if (typeof elem !== 'function') return { kind: 'slice', elem };
+  const get = once(elem);
+  return { kind: 'slice', get elem() { return get(); } };
 }
 
-export function ArrayOf(elem: GobFieldType, length: number): ArrayField {
-  return { kind: 'array', elem, length };
+/**
+ * A Go map, `map[K]V`. `elem` may be a function: see `ElemType`. The key may
+ * not, since a Go map key cannot contain its map.
+ */
+export function MapOf(key: GobFieldType, elem: ElemType): MapField {
+  if (typeof elem !== 'function') return { kind: 'map', key, elem };
+  const get = once(elem);
+  return { kind: 'map', key, get elem() { return get(); } };
+}
+
+/** A Go array, `[N]T`. `elem` may be a function: see `ElemType`. */
+export function ArrayOf(elem: ElemType, length: number): ArrayField {
+  if (typeof elem !== 'function') return { kind: 'array', elem, length };
+  const get = once(elem);
+  return { kind: 'array', get elem() { return get(); }, length };
 }
 
 export function Marshaler(typeName: string, marshalerKind: MarshalerKind): MarshalerField {

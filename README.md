@@ -150,6 +150,7 @@ ArrayOf(elem, length)       // [N]T
 MapOf(key, elem)            // map[K]V
 Marshaler(typeName, kind)   // GobEncoder / BinaryMarshaler / TextMarshaler field
 Schema.ref(() => S)         // *S, for a struct that contains itself
+SliceOf(() => S)            // type S []S: an element type function, also for MapOf and ArrayOf
 ```
 
 ### Recursive types
@@ -173,6 +174,20 @@ encode({ V: 1n, Next: { V: 2n, Next: null } }, { schema: NodeSchema });
 ```
 
 `InferSchema` types a ref field as the struct or `null`; `null` encodes as a nil pointer. Each recursive type is defined once in the stream, as Go does it.
+
+A slice, map or array that contains itself with no struct in between, such as Go's `type S []S`, takes its element type as a function, called the first time the encoder needs it. Again the constant needs its type spelled out:
+
+```ts
+import { encode, ArrayOf, MapOf, SliceOf, GOB_STRING, type ArrayField, type MapField, type SliceField } from 'gobts';
+
+const S: SliceField = SliceOf(() => S);               // type S []S
+const M: MapField = MapOf(GOB_STRING, () => M);       // type M map[string]M
+const A: ArrayField = ArrayOf(() => SliceOf(A), 2);   // type A [2][]A
+
+encode([[], [[]]], { elemType: S }); // an S at the top level
+```
+
+A decoded struct holding such a type has a schema that describes it the same way, so it re-encodes as it is.
 
 ---
 
@@ -652,7 +667,7 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&p)
 - **Map ordering is non-deterministic** in Go. Byte-level comparison of map-containing gob streams is unreliable: decode and compare structurally.
 - **Distinct Go map keys can collapse.** A decoded `Map` compares keys with SameValueZero, so keys Go keeps apart but JavaScript sees as equal become one entry, the last one read winning: `int(1)`, `int64(1)` and `uint(1)` in a `map[any]T` all decode to `1n`, every NaN key in a `map[float64]T` decodes to the same `NaN`, and with `stringErrors: 'replace'` invalid UTF-8 keys can decode to the same string. Struct and array keys decode to fresh objects and never collapse, but `get()` cannot find them by value: iterate instead.
 - **Codecs match by type name, and Go does not always send one.** A `time.Time` behind a pointer, in a map or in an array, among others, stays a `GobEncoded`; see [Values that arrive without a name](#values-that-arrive-without-a-name).
-- **Recursive types need an explicit TypeScript type** (see [Recursive types](docs/02-schemas.md#recursive-types)). A type that contains itself through slices, arrays or maps alone (`type S []S`) decodes, but no `Schema` describes it: a decoded struct holding one has an undefined `schema`, and encoding it is a `GobEncodeError`.
+- **Recursive types need an explicit TypeScript type** (see [Recursive types](docs/02-schemas.md#recursive-types)): a schema with `Schema.ref(() => Node)`, or a collection with an element type function, `SliceOf(() => S)`, cannot have its type inferred.
 - **`bigint` values outside `[-(2^63), 2^63-1]` throw `GobEncodeError`**, with no silent truncation.
 - **Strings must be valid UTF-8 to decode** unless `DecodeOptions.stringErrors` is `'replace'`. Encoding a JavaScript string with a lone UTF-16 surrogate writes U+FFFD in its place, as `TextEncoder` does.
 - **`SemanticType` conversion is encode-side only.** The decoder has no schema to infer the semantic type from; it returns the underlying wire primitive (`bigint`, `number`, `string`, etc.). Apply your conversion after decoding.

@@ -1,11 +1,10 @@
 import { test, expect, describe } from 'bun:test';
 import { GobDecoder } from '../src/decoder.ts';
-import { GobEncodeError } from '../src/errors.ts';
 import { GobEncoder } from '../src/encoder.ts';
 import { decode, encode } from '../src/index.ts';
 import {
-  GobObject, Schema, SliceOf, GOB_INT, GOB_STRING,
-  type FieldMap, type SchemaRef,
+  ArrayOf, GobObject, MapOf, Schema, SliceOf, GOB_INT, GOB_STRING,
+  type ArrayField, type FieldMap, type MapField, type SchemaRef, type SliceField,
 } from '../src/types.ts';
 import type { InferSchema } from '../src/infer.ts';
 import { goVerifyAvailable, loadTestdata, messageTypeIds, runGoVerify } from './fixtures.ts';
@@ -49,6 +48,7 @@ const tree = { Label: 'root', Kids: [{ Label: 'x', Kids: [] }, { Label: 'y', Kid
 function plain(v: unknown): unknown {
   if (v instanceof GobObject) return Object.fromEntries(v.entries().map(([k, x]) => [k, plain(x)]));
   if (Array.isArray(v)) return v.map(plain);
+  if (v instanceof Map) return new Map([...v].map(([k, x]) => [k, plain(x)]));
   return v;
 }
 
@@ -123,31 +123,104 @@ describe('recursive types from Go', () => {
   });
 });
 
-// type S []S contains itself through a slice alone. Reading the schema of a
-// struct holding one used to throw GobDecodeError from a property getter; it
-// is undefined now, and encoding the object is a GobEncodeError.
-describe('a type that contains itself through a slice alone', () => {
-  const { gobBytes } = loadTestdata('struct_slice_cycle');
+// type S []S contains itself through a slice alone. No descriptor could say
+// so: a decoded struct holding one had an undefined schema, and encoding it
+// was a GobEncodeError. SliceOf, MapOf and ArrayOf now take a function for
+// the element type, the decoder builds a descriptor whose element is the
+// descriptor itself, and the encoder gives the type its ID before its element.
 
-  test('decodes, and its schema is undefined', () => {
-    const w = new GobDecoder(gobBytes).decode<GobObject>();
-    expect(w.type).toBe('W');
-    expect(w.get('X')).toEqual([[], [[]]]);
-    expect(w.schema).toBeUndefined();
-    // Read again: still undefined, no throw.
-    expect(w.schema).toBeUndefined();
+// type S []S; type SM map[string]SM; type SA [2][]SA
+const S: SliceField = SliceOf(() => S);
+const SM: MapField = MapOf(GOB_STRING, () => SM);
+const SA: ArrayField = ArrayOf(() => SliceOf(SA), 2);
+// type Cycles struct { S S; M SM; A SA }
+const CyclesSchema = new Schema('Cycles', { S, M: SM, A: SA });
+
+const cycleS = [[], [[]]];
+const cycleM = new Map([['a', new Map([['b', new Map()]])]]);
+const cycleA = [[], [[[], []]]];
+
+describe('types that contain themselves through collections alone', () => {
+  test('the element type function is called once, when first needed', () => {
+    let calls = 0;
+    const T: SliceField = SliceOf(() => { calls++; return T; });
+    expect(calls).toBe(0);
+    expect(T.elem).toBe(T);
+    expect(T.elem).toBe(T);
+    expect(calls).toBe(1);
   });
 
-  test('encoding it is a GobEncodeError that says why', () => {
-    const w = new GobDecoder(gobBytes).decode<GobObject>();
-    let err: unknown;
-    try {
-      new GobEncoder().encode(w);
-    } catch (e) {
-      err = e;
+  test('a function that returns nothing is a TypeError when the element is read', () => {
+    const T = SliceOf(() => undefined as unknown as SliceField);
+    expect(() => T.elem).toThrow(TypeError);
+  });
+
+  test('a hand-built value round-trips, each type defined once', () => {
+    const enc = new GobEncoder();
+    enc.encode({ S: cycleS, M: cycleM, A: cycleA }, { schema: CyclesSchema });
+    enc.encode({ S: cycleS, M: cycleM, A: cycleA }, { schema: CyclesSchema });
+    const bytes = enc.bytes();
+    // Cycles, S, SM, SA and []SA, then two values.
+    expect(messageTypeIds(bytes)).toEqual([-65, -66, -67, -68, -69, 65, 65]);
+    for (const v of new GobDecoder(bytes)) {
+      expect(plain(v)).toEqual({ S: cycleS, M: cycleM, A: cycleA });
     }
-    expect(err).toBeInstanceOf(GobEncodeError);
-    expect((err as Error).message).toContain('type S []S');
+  });
+
+  test('a decoded struct holding one has a schema whose element leads back to the type', () => {
+    const w = new GobDecoder(loadTestdata('struct_slice_cycle').gobBytes).decode<GobObject>();
+    expect(w.type).toBe('W');
+    expect(w.get('X')).toEqual([[], [[]]]);
+    const x = w.schema!.fields[0]![1] as SliceField;
+    expect(x.kind).toBe('slice');
+    expect(x.elem).toBe(x);
+
+    const c = new GobDecoder(loadTestdata('cycle_fields').gobBytes).decode<GobObject>();
+    const [s, m, a] = c.schema!.fields.map(([, ft]) => ft) as [SliceField, MapField, ArrayField];
+    expect(s.kind).toBe('slice');
+    expect(s.elem).toBe(s);
+    expect(m.kind).toBe('map');
+    expect(m.key).toBe(GOB_STRING);
+    expect(m.elem).toBe(m);
+    expect(a.kind).toBe('array');
+    expect(a.length).toBe(2);
+    const aElem = a.elem as SliceField;
+    expect(aElem.kind).toBe('slice');
+    expect(aElem.elem).toBe(a!);
+  });
+
+  test('a decoded value re-encodes and decodes the same', () => {
+    const { gobBytes } = loadTestdata('cycle_fields');
+    const c = new GobDecoder(gobBytes).decode<GobObject>();
+    expect(plain(decode(encode(c)))).toEqual({ S: cycleS, M: cycleM, A: cycleA });
+  });
+});
+
+describe('go_verify: types that contain themselves through collections alone', () => {
+  const want = (name: string): unknown[] => (loadTestdata(name).expected as { values: unknown[] }).values;
+
+  maybeTest('decoded from Go in a struct field, re-encoded, read back by Go', async () => {
+    const w = new GobDecoder(loadTestdata('struct_slice_cycle').gobBytes).decode<GobObject>();
+    expect(await runGoVerify('slice_cycle', encode(w))).toEqual(want('struct_slice_cycle')[0]);
+    const c = new GobDecoder(loadTestdata('cycle_fields').gobBytes).decode<GobObject>();
+    expect(await runGoVerify('cycle_fields', encode(c))).toEqual(want('cycle_fields')[0]);
+  });
+
+  maybeTest('hand-built with the function form, read by Go', async () => {
+    const bytes = encode({ S: cycleS, M: cycleM, A: cycleA }, { schema: CyclesSchema });
+    expect(await runGoVerify('cycle_fields', bytes)).toEqual(want('cycle_fields')[0]);
+  });
+
+  maybeTest('at the top level, with elemType, keyType and arrayLength', async () => {
+    const [s, m, a] = [...new GobDecoder(loadTestdata('cycle_top_level').gobBytes)];
+    expect(s).toEqual(cycleS);
+    expect(m).toEqual(cycleM);
+    expect(a).toEqual(cycleA);
+    const enc = new GobEncoder();
+    enc.encode(s, { elemType: S });
+    enc.encode(m, { keyType: GOB_STRING, elemType: SM });
+    enc.encode(a, { elemType: SA.elem, arrayLength: 2 });
+    expect(await runGoVerify('cycle_top_level', enc.bytes())).toEqual(want('cycle_top_level'));
   });
 });
 

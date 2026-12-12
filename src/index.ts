@@ -30,6 +30,7 @@ export type {
   ArrayField,
   StructField,
   SchemaRef,
+  ElemType,
   MarshalerField,
   MarshalerKind,
   SemanticField,

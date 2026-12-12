@@ -107,6 +107,18 @@ type Bag struct {
 	ByName map[string]interface{}
 }
 
+// S, W, SM, SA and Cycles mirror the types in generate_testdata.go that
+// contain themselves through collections alone.
+type S []S
+type W struct{ X S }
+type SM map[string]SM
+type SA [2][]SA
+type Cycles struct {
+	S S
+	M SM
+	A SA
+}
+
 // ArrPtr and ArrVal mirror the array-field structs in generate_testdata.go.
 type ArrPtr struct {
 	A *[3]int
@@ -524,6 +536,37 @@ func run(testName string, data []byte) {
 			}
 		}
 		writeOK([]interface{}{p1, p2, v})
+
+	// --- Types that contain themselves through collections alone ---
+	case "slice_cycle":
+		v, err := decode[W](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		writeOK(v)
+
+	case "cycle_fields":
+		v, err := decode[Cycles](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		writeOK(v)
+
+	// An S, an SM and an SA, each a top-level value.
+	case "cycle_top_level":
+		dec := gob.NewDecoder(bytes.NewReader(data))
+		var s S
+		var m SM
+		var a SA
+		for i, dst := range []interface{}{&s, &m, &a} {
+			if err := dec.Decode(dst); err != nil {
+				writeErr(fmt.Sprintf("decode value %d: %v", i, err))
+				return
+			}
+		}
+		writeOK([]interface{}{s, m, a})
 
 	// --- time.Duration field ---
 	case "struct_duration":

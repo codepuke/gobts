@@ -225,7 +225,7 @@ export class GobDecoder {
   // their definitions.
   private _defined: number[];
   private readonly _typeRegistry: Map<number, WireType | null>;
-  // Schemas of the decoded struct types, built only when GobObject.schema is read.
+  // Descriptors of the stream's types: GobObject.schema, built when first read.
   private readonly _schemas: WireSchemas;
   private readonly _codecRegistry: Map<string, Codec<unknown>>;
   private readonly _factory: Map<string, (fields: Record<string, unknown>) => unknown>;
@@ -308,6 +308,8 @@ export class GobDecoder {
     this._depth = 0;
     this._defined = [];
     this._msg.load(EMPTY);
+    this._schemas.begin();
+    let rollback = false;
     try {
       const typeId = this._typeSequence(false);
       const value = this._decodeTopLevel(typeId);
@@ -321,6 +323,8 @@ export class GobDecoder {
           this._zeroTemplates.delete(id);
           this._schemas.forget(id);
         }
+        // Descriptors built for this value may refer to those types.
+        rollback = true;
         this._pos = start;
         this._budget = budget;
         throw e;
@@ -335,6 +339,7 @@ export class GobDecoder {
       }
       throw e;
     } finally {
+      this._schemas.end(rollback);
       this._msg.load(EMPTY);
       this._defined = [];
     }
@@ -798,7 +803,7 @@ function errorMessage(e: unknown): string {
 }
 
 // ---------------------------------------------------------------------------
-// Schemas of decoded struct types
+// Descriptors of the stream's types
 // ---------------------------------------------------------------------------
 
 const PRIMITIVE_FIELDS: ReadonlyMap<number, GobFieldType> = new Map<number, GobFieldType>([
@@ -807,109 +812,147 @@ const PRIMITIVE_FIELDS: ReadonlyMap<number, GobFieldType> = new Map<number, GobF
 ]);
 
 /**
- * Thrown while building a schema for a type that contains itself through
- * slices, arrays or maps alone (Go's `type S []S`), with no struct in the
- * cycle for a `Schema.ref` to stand in for.
- */
-class Indescribable extends Error {}
-
-/**
- * Builds the `Schema` a decoded struct type's wire definition describes, so a
- * decoded `GobObject` can be re-encoded as it is. A schema is built the first
- * time a `GobObject`'s `schema` is read, and cached per type ID. This holds
- * the decoder's type registry but not the decoder, so a decoded object does
- * not keep the stream's buffer alive.
+ * Builds the field type descriptor a wire type describes, so a decoded value
+ * can be re-encoded as it is: a `Schema` for a struct (`GobObject.schema`),
+ * `SliceOf`/`ArrayOf`/`MapOf` for a collection, `Marshaler(name, kind)` for a
+ * marshaler, and the `GOB_*` constant for a built-in type. Each is built once
+ * per type ID, when first needed, and shared by every value of the type.
+ *
+ * A collection is cached before its element type is described, so a type
+ * that contains itself through collections alone (Go's `type S []S`) gets a
+ * descriptor whose element leads back to the descriptor itself; a struct
+ * that contains itself refers to its schema through `Schema.ref`.
+ *
+ * This holds the decoder's type registry but not the decoder, so a decoded
+ * object does not keep the stream's buffer alive.
  */
 class WireSchemas {
   private readonly _types: ReadonlyMap<number, WireType | null>;
-  private readonly _schemas = new Map<number, Schema>();
-  private readonly _thunks = new Map<number, () => Schema | undefined>();
-  // Struct types whose schemas are being built, and composite types being
-  // described: a reference back to one of them is a cycle.
+  private readonly _cache = new Map<number, GobFieldType>();
+  private readonly _thunks = new Map<number, () => Schema>();
+  // Struct types whose schemas are being built, and collection types whose
+  // keys are being described (they are cached only after): meeting one
+  // again is a cycle.
   private readonly _building = new Set<number>();
+  // Type IDs cached by the describe() in progress, uncached if it fails.
+  private _added: number[] = [];
+  // Type IDs cached during the decode() in progress, or null between them.
+  private _log: number[] | null = null;
 
   constructor(types: ReadonlyMap<number, WireType | null>) {
     this._types = types;
   }
 
+  /** Start logging what is cached, for a decode() that may be rolled back. */
+  begin(): void {
+    this._log = [];
+  }
+
+  /** Stop logging; forget what was cached since begin() if the decode() is rolled back. */
+  end(rollback: boolean): void {
+    if (rollback && this._log !== null) for (const id of this._log) this.forget(id);
+    this._log = null;
+  }
+
   /** Drop what was cached for a type ID whose definition was rolled back. */
   forget(id: number): void {
-    this._schemas.delete(id);
+    this._cache.delete(id);
     this._thunks.delete(id);
   }
 
   /** A function returning the schema of struct type `id`, shared by all its values. */
-  thunk(id: number): () => Schema | undefined {
+  thunk(id: number): () => Schema {
     let t = this._thunks.get(id);
     if (t === undefined) {
-      t = () => this.schemaFor(id);
+      t = () => this.describe(id) as Schema;
       this._thunks.set(id, t);
     }
     return t;
   }
 
   /**
-   * The schema of struct type `id`, or undefined when the type contains,
-   * through its fields, a type that contains itself through slices, arrays
-   * or maps alone, which a Schema cannot describe.
+   * The descriptor of type `id`. A definition that refers to a type the
+   * stream never defined, or to one that is not a value type, is a
+   * `GobDecodeError`, and nothing is cached for it.
    */
-  schemaFor(id: number): Schema | undefined {
+  describe(id: number): GobFieldType {
+    const known = PRIMITIVE_FIELDS.get(id) ?? this._cache.get(id);
+    if (known !== undefined) return known;
     try {
-      return this._schema(id);
+      return this._field(id);
     } catch (e) {
-      if (e instanceof Indescribable) return undefined;
+      for (const added of this._added) this._cache.delete(added);
       if (isStackOverflow(e)) {
-        throw new GobDecodeError(`the definition of type ID ${id} nests too deeply to describe as a Schema`);
+        throw new GobDecodeError(`the definition of type ID ${id} nests too deeply to describe`);
       }
       throw e;
     } finally {
+      this._added = [];
       this._building.clear();
     }
   }
 
-  private _schema(id: number): Schema {
-    const cached = this._schemas.get(id);
-    if (cached !== undefined) return cached;
-    const st = this._types.get(id)?.struct;
-    if (st === undefined) {
-      throw new GobDecodeError(`type ID ${id} is not a struct type`);
-    }
-    this._building.add(id);
-    const fields: FieldMap = {};
-    for (const f of st.fields) {
-      Object.defineProperty(fields, f.name, {
-        value: this._field(f.id), writable: true, enumerable: true, configurable: true,
-      });
-    }
-    const schema = new Schema(st.common.name, fields);
-    this._schemas.set(id, schema);
-    this._building.delete(id);
-    return schema;
+  private _remember(id: number, ft: GobFieldType): void {
+    this._cache.set(id, ft);
+    this._added.push(id);
+    this._log?.push(id);
   }
 
   private _field(id: number): GobFieldType {
-    const primitive = PRIMITIVE_FIELDS.get(id);
-    if (primitive !== undefined) return primitive;
+    const known = PRIMITIVE_FIELDS.get(id) ?? this._cache.get(id);
+    if (known !== undefined) return known;
     const wt = this._types.get(id);
     if (wt === undefined || wt === null) {
       throw new GobDecodeError(`type ID ${id} is not a value type`);
     }
-    if (wt.struct !== undefined) {
-      if (!this._building.has(id)) return this._schema(id);
+
+    const st = wt.struct;
+    if (st !== undefined) {
       // A struct that refers to itself, directly or through other types: the
       // field reads the schema once it is built.
-      return Schema.ref(() => this._schema(id));
+      if (this._building.has(id)) return Schema.ref(() => this.describe(id) as Schema);
+      this._building.add(id);
+      const fields: FieldMap = {};
+      for (const f of st.fields) setField(fields, f.name, this._field(f.id));
+      const schema = new Schema(st.common.name, fields);
+      this._building.delete(id);
+      this._remember(id, schema);
+      return schema;
     }
+
     const marshaler = marshalerOf(wt);
-    if (marshaler !== undefined) return Marshaler(marshaler[0], marshaler[1]);
-    if (this._building.has(id)) throw new Indescribable();
-    this._building.add(id);
+    if (marshaler !== undefined) {
+      const ft = Marshaler(marshaler[0], marshaler[1]);
+      this._remember(id, ft);
+      return ft;
+    }
+
+    // The collection is cached before its element type is described, which
+    // can lead back to it. Its element is set before anything reads it.
+    let elem: GobFieldType | undefined;
+    const getElem = (): GobFieldType => elem!;
     let ft: GobFieldType;
-    if (wt.slice !== undefined) ft = SliceOf(this._field(wt.slice.elem));
-    else if (wt.array !== undefined) ft = ArrayOf(this._field(wt.array.elem), wt.array.len);
-    else if (wt.map !== undefined) ft = MapOf(this._field(wt.map.key), this._field(wt.map.elem));
-    else throw new GobDecodeError(`type ID ${id}: unsupported wire type variant`);
-    this._building.delete(id);
+    let elemId: number;
+    if (wt.slice !== undefined) {
+      ft = SliceOf(getElem);
+      elemId = wt.slice.elem;
+    } else if (wt.array !== undefined) {
+      ft = ArrayOf(getElem, wt.array.len);
+      elemId = wt.array.elem;
+    } else if (wt.map !== undefined) {
+      // A Go map key cannot contain its map; a stream whose key does is corrupt.
+      if (this._building.has(id)) {
+        throw new GobDecodeError(`type ID ${id} is a map whose key type contains the map`);
+      }
+      this._building.add(id);
+      ft = MapOf(this._field(wt.map.key), getElem);
+      this._building.delete(id);
+      elemId = wt.map.elem;
+    } else {
+      throw new GobDecodeError(`type ID ${id}: unsupported wire type variant`);
+    }
+    this._remember(id, ft);
+    elem = this._field(elemId);
     return ft;
   }
 }

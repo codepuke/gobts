@@ -44,14 +44,11 @@ title: Limitations and Performance
   string.
   Struct and array keys decode to fresh objects, so they never collapse, but
   `get()` cannot find them by value: iterate the map instead.
-- **Recursive schemas need an explicit type.** `Schema.ref(() => Node)` lets a
-  schema refer to itself, but TypeScript cannot infer the type of a constant
-  whose initializer mentions it, so declare the fields as an interface (see
-  [Recursive types](02-schemas.md#recursive-types)). A type that contains
-  itself only through slices, arrays or maps, with no struct in the cycle
-  (`type S []S`), decodes, but no `Schema` can describe it: a decoded struct
-  holding one has an undefined `schema`, and encoding that `GobObject` is a
-  `GobEncodeError`.
+- **Recursive types need an explicit type.** `Schema.ref(() => Node)` lets a
+  schema refer to itself, and `SliceOf(() => S)` a slice (or a map or an
+  array) contain itself, but TypeScript cannot infer the type of a constant
+  whose initializer mentions it, so spell it out (see
+  [Recursive types](02-schemas.md#recursive-types)).
 - **No async API.** Drive `decoder.feed()` from your own chunk loop for
   WebSocket or Node stream sources.
 

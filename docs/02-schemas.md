@@ -31,6 +31,7 @@ exported as constants; composites come from factory functions.
 | `ArrayOf(elem, n)` | `[N]T` |
 | `Marshaler(name, kind)` | a `GobEncoder` / `BinaryMarshaler` / `TextMarshaler` type |
 | `Schema.ref(() => S)` | a struct that is defined later or contains itself, such as `*Node` |
+| `SliceOf(() => S)`, `MapOf(key, () => M)`, `ArrayOf(() => E, n)` | a slice, map or array that contains itself, such as `type S []S` |
 | `SemanticType({...})` | a named Go type over a wire primitive |
 
 ## Nested structs
@@ -74,9 +75,27 @@ nil pointer. A ref works anywhere a field type does, `SliceOf(Schema.ref(() =>
 TreeSchema))` included. The encoder gives each type its ID before describing its
 fields, so each recursive type is defined once, as Go defines it. A struct
 decoded from Go carries a schema whose recursive fields are refs too, so it
-re-encodes as it is. A type that contains itself through slices, arrays or
-maps alone, with no struct in the cycle (`type S []S`), is the exception: no
-schema can describe it (see [Limitations](05-limitations.md#limitations)).
+re-encodes as it is.
+
+A slice, map or array can contain itself with no struct in the cycle, as Go's
+`type S []S` does. `SliceOf`, `MapOf` and `ArrayOf` take the element type as a
+function for that, called once, the first time the encoder needs it, and the
+constant again needs its type spelled out:
+
+```ts
+import { encode, ArrayOf, MapOf, SliceOf, GOB_STRING, type ArrayField, type MapField, type SliceField } from 'gobts';
+
+const S: SliceField = SliceOf(() => S);               // type S []S
+const M: MapField = MapOf(GOB_STRING, () => M);       // type M map[string]M
+const A: ArrayField = ArrayOf(() => SliceOf(A), 2);   // type A [2][]A
+
+const bytes = encode([[], [[]]], { elemType: S }); // an S at the top level
+```
+
+A map's key type cannot be a function, since a Go map key cannot contain its
+map. The encoder gives a collection its type ID before its element type, as Go
+does. A struct decoded from Go that holds such a type has a schema that
+describes it the same way, so it re-encodes as it is.
 
 ## Deriving TypeScript types
 
