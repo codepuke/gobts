@@ -116,6 +116,14 @@ type Bag struct {
 type S []S
 type W struct{ X S }
 
+// TimeEvent holds a time.Time through a pointer and as a value. In a process
+// that has encoded neither before, gob sends time.Time without its name for
+// both fields: the pointer field's unnamed type is cached and reused.
+type TimeEvent struct {
+	P *time.Time
+	A time.Time
+}
+
 // Wide300 has 300 int fields, F0 to F299. A slice of all-zero Wide300 values
 // is the shared threshold stream for the zero-value budget (see writeFresh).
 type Wide300 struct {
@@ -592,6 +600,10 @@ func main() {
 	genFresh(dir, "iface_any_ptr_point", "iface_any_ptr_point",
 		M{"type": "stream", "go_name": "*main.Point", "values": []interface{}{[]interface{}{M{"X": 3, "Y": 4}}}})
 
+	// --- Marshaler values Go sends without a type name ---
+	genFresh(dir, "time_unnamed", "time_unnamed",
+		M{"type": "stream", "values": []interface{}{TimeEvent{P: &goTime, A: goTime}}})
+
 	// --- The zero-value budget's threshold, shared by gobts, pygob and gobdotnet ---
 	// The same bytes as pygob's and gobdotnet's fixtures of the same names.
 	genFresh(dir, "zero_value_budget_fits", "zero_value_budget_fits",
@@ -644,6 +656,9 @@ func writeFresh(mode string) {
 	case "iface_any_ptr_point":
 		gob.Register(&Point{})
 		must(enc.Encode([]interface{}{&Point{X: 3, Y: 4}}))
+	case "time_unnamed":
+		t := time.Date(2009, time.November, 10, 23, 0, 0, 0, time.UTC)
+		must(enc.Encode(TimeEvent{P: &t, A: t}))
 	case "zero_value_budget_fits":
 		must(enc.Encode(make([]Wide300, wide300Fits)))
 	case "zero_value_budget_exceeds":

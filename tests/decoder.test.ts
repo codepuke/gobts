@@ -27,7 +27,7 @@ function stripMeta(v: unknown): unknown {
 const GOB_ENCODED_FIXTURES = new Set([
   'scalar_time', 'scalar_uuid', 'struct_with_uuid', 'struct_event', 'time_edges', 'map_struct_key',
   'map_invalid_utf8', 'struct_recursive', 'map_nil_key', 'struct_slice_cycle',
-  'zero_value_budget_fits', 'zero_value_budget_exceeds',
+  'zero_value_budget_fits', 'zero_value_budget_exceeds', 'time_unnamed',
 ]);
 
 // ---------------------------------------------------------------------------

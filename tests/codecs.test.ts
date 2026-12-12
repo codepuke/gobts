@@ -4,7 +4,7 @@ import { GobEncoder } from '../src/encoder.ts';
 import { TimeCodec } from '../src/codecs/time.ts';
 import { UuidCodec } from '../src/codecs/uuid.ts';
 import { DEFAULT_CODECS } from '../src/codecs/index.ts';
-import { GobEncoded, KEEP_ENCODED } from '../src/types.ts';
+import { GobEncoded, GobObject, KEEP_ENCODED } from '../src/types.ts';
 import { GobDecodeError } from '../src/errors.ts';
 import { loadTestdata } from './fixtures.ts';
 
@@ -319,5 +319,37 @@ describe('DEFAULT_CODECS', () => {
     const dec = new GobDecoder(gobBytes, { codecs: DEFAULT_CODECS });
     const result = dec.decode<string>();
     expect(result).toBe('6ba7b810-9dad-11d1-80b4-00c04fd430c8');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Marshaler values Go sends without a type name (P1)
+//
+// Go sends no name for a *time.Time field, and once a process has sent the
+// type unnamed it sends it unnamed everywhere: in time_unnamed, written by a
+// fresh process, both TimeEvent{P *time.Time; A time.Time} fields share one
+// unnamed GobEncoder type. Codecs are looked up by name, so these stay
+// GobEncoded; docs/03-codecs.md shows the manual route tested here.
+// ---------------------------------------------------------------------------
+
+describe('marshaler values without a type name', () => {
+  const { gobBytes } = loadTestdata('time_unnamed');
+
+  test('stay GobEncoded with an empty typeName, even with DEFAULT_CODECS', () => {
+    const event = new GobDecoder(gobBytes, { codecs: DEFAULT_CODECS }).decode<GobObject>();
+    for (const field of ['P', 'A']) {
+      const v = event.get(field) as GobEncoded;
+      expect(v).toBeInstanceOf(GobEncoded);
+      expect(v.typeName).toBe('');
+      expect(v.kind).toBe('gob');
+    }
+  });
+
+  test('decode with the codec by hand, as the docs show', () => {
+    const event = new GobDecoder(gobBytes, { codecs: DEFAULT_CODECS }).decode<GobObject>();
+    const at = event.get('A');
+    const when = at instanceof GobEncoded && at.kind === 'gob' ? TimeCodec.decode(at.data) : at;
+    expect(when).toBeInstanceOf(Date);
+    expect((when as Date).toISOString()).toBe('2009-11-10T23:00:00.000Z');
   });
 });
