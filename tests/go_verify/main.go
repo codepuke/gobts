@@ -119,6 +119,10 @@ type Cycles struct {
 	A SA
 }
 
+// Celsius and Box mirror the interface-value types in generate_testdata.go.
+type Celsius float64
+type Box struct{ V interface{} }
+
 // ArrPtr and ArrVal mirror the array-field structs in generate_testdata.go.
 type ArrPtr struct {
 	A *[3]int
@@ -141,6 +145,11 @@ func writeOK(value interface{}) {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(result{Ok: true, Value: value})
+}
+
+// typed is an interface value's Go type and value.
+func typed(v interface{}) map[string]interface{} {
+	return map[string]interface{}{"type": fmt.Sprintf("%T", v), "value": v}
 }
 
 func writeErr(msg string) {
@@ -568,6 +577,48 @@ func run(testName string, data []byte) {
 		}
 		writeOK([]interface{}{s, m, a})
 
+	// --- Interface values with their Go types ---
+	// Each Box's V, and each top-level interface value, as its %T and value.
+	case "box_typed":
+		v, err := decodeAll[Box](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		out := []map[string]interface{}{}
+		for _, b := range v {
+			out = append(out, typed(b.V))
+		}
+		writeOK(out)
+
+	case "any_typed":
+		v, err := decodeAll[interface{}](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		out := []map[string]interface{}{}
+		for _, x := range v {
+			out = append(out, typed(x))
+		}
+		writeOK(out)
+
+	// A map[any]int's entries, each key with its Go type, sorted by type.
+	case "map_any_typed":
+		v, err := decode[map[interface{}]int](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		entries := []map[string]interface{}{}
+		for k, val := range v {
+			entries = append(entries, map[string]interface{}{"type": fmt.Sprintf("%T", k), "key": k, "value": val})
+		}
+		sort.Slice(entries, func(i, j int) bool {
+			return entries[i]["type"].(string) < entries[j]["type"].(string)
+		})
+		writeOK(entries)
+
 	// --- time.Duration field ---
 	case "struct_duration":
 		v, err := decode[EventDuration](data)
@@ -607,6 +658,14 @@ func main() {
 	// nor slices of anything else.
 	gob.Register(map[string]int{})
 	gob.Register([]interface{}{})
+	// The types the iface_wrap fixtures put in interface values.
+	gob.Register(Celsius(0))
+	gob.Register(Box{})
+	gob.Register(time.Time{})
+	gob.Register(map[string]interface{}{})
+	gob.Register(S{})
+	gob.Register(SM{})
+	gob.Register(SA{})
 
 	data, err := io.ReadAll(os.Stdin)
 	if err != nil {

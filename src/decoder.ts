@@ -1,7 +1,7 @@
 import { GobReader } from './codec.ts';
 import { EndOfStreamError, GobDecodeError, UnexpectedEndOfStreamError } from './errors.ts';
 import {
-  Complex, GobEncoded, GobObject, KEEP_ENCODED, Schema,
+  Complex, GobEncoded, GobInterface, GobObject, KEEP_ENCODED, Schema,
   GOB_BOOL, GOB_INT, GOB_UINT, GOB_FLOAT, GOB_BYTES, GOB_STRING, GOB_COMPLEX, GOB_INTERFACE,
   ArrayOf, Marshaler, MapOf, SliceOf,
   type FieldMap, type GobFieldType, type MarshalerKind,
@@ -69,6 +69,20 @@ export interface DecodeOptions {
    * for a slice of 5,156 all-zero 300-field structs in one stream.
    */
   zeroValueBudget?: number;
+  /**
+   * Return every non-nil interface value as a `GobInterface` holding the
+   * name Go registered its type under (as sent), a descriptor of its type,
+   * and the value decoded as usual: struct fields, slice and array elements,
+   * map keys and values, and a top-level interface value alike. Structs are
+   * wrapped too; the `GobObject` inside keeps its `goName`. A nil interface
+   * is still `null`. A wrapped value re-encodes under the same name, with a
+   * type Go accepts, so `int64(1)` stays an `int64` and `Celsius(21.5)` a
+   * `main.Celsius`, and a `map[any]T` keeps keys Go keeps apart.
+   *
+   * Off by default: interface values then decode to the bare value (`42n`,
+   * a `GobObject`), and only a struct keeps its name, as `goName`.
+   */
+  wrapInterfaces?: boolean;
 }
 
 /**
@@ -229,6 +243,7 @@ export class GobDecoder {
   private readonly _schemas: WireSchemas;
   private readonly _codecRegistry: Map<string, Codec<unknown>>;
   private readonly _factory: Map<string, (fields: Record<string, unknown>) => unknown>;
+  private readonly _wrap: boolean;
 
   constructor(bytes: Uint8Array = new Uint8Array(0), options?: DecodeOptions) {
     this._buf = bytes;
@@ -273,6 +288,11 @@ export class GobDecoder {
     }
 
     this._factory = options?.registry ?? new Map();
+    const wrap = options?.wrapInterfaces ?? false;
+    if (typeof wrap !== 'boolean') {
+      throw new RangeError(`wrapInterfaces must be a boolean, got ${String(wrap)}`);
+    }
+    this._wrap = wrap;
   }
 
   /** Append bytes to the internal buffer. */
@@ -706,7 +726,14 @@ export class GobDecoder {
 
     const concreteId = this._typeSequence(true);
     r.readUInt();
-    return this._decodeTopLevel(concreteId, typeName);
+    if (!this._wrap) return this._decodeTopLevel(concreteId, typeName);
+    // A registered type is never an interface type, so Go rejects this; a
+    // GobInterface cannot hold it either.
+    if (concreteId === INTERFACE) {
+      throw new GobDecodeError(`interface value "${typeName}" names the interface type as its concrete type`);
+    }
+    const value = this._decodeTopLevel(concreteId, typeName);
+    return new GobInterface(typeName, this._schemas.describe(concreteId), value);
   }
 
   // ---------------------------------------------------------------------------

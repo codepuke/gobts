@@ -836,6 +836,7 @@ export class GobEncoder {
   }
 
   private _inferFieldType(value: unknown): GobFieldType {
+    if (value instanceof GobInterface) return { kind: 'primitive', typeId: INTERFACE };
     if (typeof value === 'boolean') return { kind: 'primitive', typeId: BOOL };
     if (typeof value === 'bigint') return { kind: 'primitive', typeId: INT };
     if (typeof value === 'number') return { kind: 'primitive', typeId: FLOAT };

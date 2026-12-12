@@ -84,7 +84,7 @@ field names carried on the wire. See
 | `[N]T` | `T[]` | N elements. An absent field (Go omits only a nil `*[N]T`) decodes to `null`, like an absent struct field. A decoded struct's schema keeps the length; a top-level array does not |
 | `map[K]V` | `Map<K, V>` | Preserves non-string key types |
 | `struct` | `GobObject` | Or a typed plain object with a registered factory |
-| `interface{}` | `unknown` | Concrete value is embedded in the stream; a struct keeps its Go name as `goName` |
+| `interface{}` | `unknown` | Concrete value is embedded in the stream; a struct keeps its Go name as `goName`. With `wrapInterfaces`, every interface value is a `GobInterface` |
 | `time.Time` | `Date` | With `DEFAULT_CODECS`; millisecond precision, UTC only. A value Go sent without its type name stays a `GobEncoded` (see [Codecs](03-codecs.md#values-that-arrive-without-a-name)) |
 | `uuid.UUID` | `string` | With `DEFAULT_CODECS`; canonical hyphenated lowercase. Likewise a `GobEncoded` without its type name |
 | `time.Duration` | `bigint` | Nanoseconds, via `GOB_DURATION` |

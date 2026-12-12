@@ -1,0 +1,30 @@
+{
+  "entries": [
+    {
+      "key": 1,
+      "type": "int",
+      "value": 1
+    },
+    {
+      "key": 1,
+      "type": "int64",
+      "value": 2
+    },
+    {
+      "key": true,
+      "type": "bool",
+      "value": 3
+    },
+    {
+      "key": 1,
+      "type": "float64",
+      "value": 4
+    },
+    {
+      "key": "a",
+      "type": "string",
+      "value": 5
+    }
+  ],
+  "type": "map_any_typed"
+}

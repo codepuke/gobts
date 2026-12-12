@@ -86,7 +86,7 @@ The library's own error classes extend `GobError`, which extends `Error`.
 | `UnexpectedEndOfStreamError` | The buffer ended partway through a value (a `GobDecodeError`) |
 | `EndOfStreamError` | The buffer ended cleanly between two values (a `GobError`, not a `GobDecodeError`) |
 | `GobEncodeError` | A `bigint` is out of range, a marshaler value has no codec of its kind, an interface value has no Go name or schema, or a schema is unsupported |
-| `RangeError` | A `DecodeOptions` value is out of range: `maxDepth`, `stringErrors` or `zeroValueBudget`. Also raised by JavaScript itself for a `number` that is not an integer in an integer field |
+| `RangeError` | A `DecodeOptions` value is out of range: `maxDepth`, `stringErrors`, `zeroValueBudget` or `wrapInterfaces`. Also raised by JavaScript itself for a `number` that is not an integer in an integer field |
 | `TypeError` | Raised by JavaScript itself when a value does not fit its field type, such as a string in a `GOB_INT` field |
 
 `decode<T>()` is an unchecked cast, like `as T`: it never checks the decoded

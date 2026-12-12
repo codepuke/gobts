@@ -28,7 +28,7 @@ const GOB_ENCODED_FIXTURES = new Set([
   'scalar_time', 'scalar_uuid', 'struct_with_uuid', 'struct_event', 'time_edges', 'map_struct_key',
   'map_invalid_utf8', 'struct_recursive', 'map_nil_key', 'struct_slice_cycle',
   'zero_value_budget_fits', 'zero_value_budget_exceeds', 'time_unnamed',
-  'cycle_fields', 'cycle_top_level',
+  'cycle_fields', 'cycle_top_level', 'map_any_typed', 'iface_wrap_fields', 'iface_wrap_top_level',
 ]);
 
 // ---------------------------------------------------------------------------

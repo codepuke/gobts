@@ -410,7 +410,7 @@ export class GobInterface {
 }
 ```
 
-The encoder writes the name, sends the definitions the type needs (inside the value, as Go does), then the concrete value: a struct's fields directly, anything else as a singleton (a zero delta, then the value, sent even when zero). A `GobObject` works for structs too: the encoder writes its `goName`, else the name its type (`schema.name`) is registered under with `encoder.register()`, else its bare type name, and uses its own schema, else the registered one. Go pre-registers the basic types and slices of them, not maps: a Go reader must `gob.Register(map[string]int{})`. The decoder returns interface values unwrapped; a struct's `GobObject` keeps the name as `goName`.
+The encoder writes the name, sends the definitions the type needs (inside the value, as Go does), then the concrete value: a struct's fields directly, anything else as a singleton (a zero delta, then the value, sent even when zero). A `GobObject` works for structs too: the encoder writes its `goName`, else the name its type (`schema.name`) is registered under with `encoder.register()`, else its bare type name, and uses its own schema, else the registered one. Go pre-registers the basic types and slices of them, not maps: a Go reader must `gob.Register(map[string]int{})`. By default the decoder returns interface values unwrapped; a struct's `GobObject` keeps the name as `goName`. With `DecodeOptions.wrapInterfaces` it returns each non-nil interface value (field, element, map key or value, top-level value) as a `GobInterface` whose `goName` is the name as sent and whose `type` is the descriptor the decoder builds for the concrete wire type, once per type ID: the struct's `Schema` (shared with `GobObject.schema`), a `GOB_*` constant, `Marshaler(name, kind)`, or `SliceOf`/`ArrayOf`/`MapOf`. A wrapped value re-encodes under the same name. A concrete type that is the interface type itself is then a `GobDecodeError`.
 
 ### Type Inference: `InferSchema<S>`
 
@@ -512,6 +512,9 @@ export interface DecodeOptions {
   /** Zero-filled struct fields allowed per message-body byte, past a 1 Mi floor.
    *  Default DEFAULT_ZERO_VALUE_BUDGET (64); 0 is the floor alone; Infinity is off. */
   zeroValueBudget?: number;
+  /** Return every non-nil interface value as GobInterface(name as sent, descriptor, value),
+   *  structs included. Default false: interface values decode bare. */
+  wrapInterfaces?: boolean;
 }
 ```
 
@@ -1109,7 +1112,7 @@ Benchmarks run on every release candidate. Results are committed under `bench/re
 
 ## Limitations
 
-- **`interface{}` encoding needs the Go name.** For Go→TS decoding, no registration needed (the gob stream is self-describing), and a decoded struct keeps the name as `GobObject.goName`, so it re-encodes as it is. To put a struct of your own in an interface field, call `encoder.register(goName, schema)` or pass `goName` to the `GobObject`; for any other value, use `GobInterface`.
+- **`interface{}` encoding needs the Go name.** For Go→TS decoding, no registration needed (the gob stream is self-describing), and a decoded struct keeps the name as `GobObject.goName`, so it re-encodes as it is; with `DecodeOptions.wrapInterfaces` every decoded interface value comes back as a `GobInterface` that does. To put a struct of your own in an interface field, call `encoder.register(goName, schema)` or pass `goName` to the `GobObject`; for any other value, use `GobInterface`.
 - **No pointer types.** Go pointers are transparent in gob; gobts does not model them.
 - **No channel, function, or unexported fields.** Go's `encoding/gob` rejects these; gobts follows suit.
 - **A top-level array's length is not preserved.** Go `[3]int` decodes to `bigint[]` of length 3, which re-encodes as a slice (pass `arrayLength: 3` to restore wire fidelity). An array in a decoded struct keeps its length in the struct's schema.

@@ -1,0 +1,92 @@
+{
+  "type": "iface_typed",
+  "values": [
+    {
+      "type": "int",
+      "value": 42
+    },
+    {
+      "type": "[]int",
+      "value": [
+        1,
+        2
+      ]
+    },
+    {
+      "type": "map[string]int",
+      "value": {
+        "a": 1
+      }
+    },
+    {
+      "type": "main.Celsius",
+      "value": 21.5
+    },
+    {
+      "type": "time.Time",
+      "value": "2024-01-02T03:04:05Z"
+    },
+    {
+      "type": "main.Point",
+      "value": {
+        "X": 3,
+        "Y": 4
+      }
+    },
+    {
+      "type": "main.Box",
+      "value": {
+        "V": {
+          "V": "deep"
+        }
+      }
+    },
+    {
+      "type": "[]interface {}",
+      "value": [
+        7,
+        "s",
+        null
+      ]
+    },
+    {
+      "type": "map[string]interface {}",
+      "value": {
+        "k": 2.5
+      }
+    },
+    {
+      "type": "main.S",
+      "value": [
+        null,
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "type": "main.SM",
+      "value": {
+        "a": {
+          "b": {}
+        }
+      }
+    },
+    {
+      "type": "main.SA",
+      "value": [
+        null,
+        [
+          [
+            null,
+            null
+          ]
+        ]
+      ]
+    },
+    {
+      "type": "\u003cnil\u003e",
+      "value": null
+    }
+  ]
+}

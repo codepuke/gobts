@@ -21,7 +21,10 @@ title: Limitations and Performance
   stream is self-describing. A decoded struct keeps the name as `goName` and
   re-encodes as it is, but other interface values come back unwrapped and
   without it, so re-encoding one takes a `GobInterface` (see
-  [Go Interoperability](04-go-interop.md#values-other-than-structs)).
+  [Go Interoperability](04-go-interop.md#values-other-than-structs)), unless
+  you decode with `wrapInterfaces`, which returns each interface value as a
+  `GobInterface` that re-encodes as it came (see
+  [Keeping the Go type of decoded values](04-go-interop.md#keeping-the-go-type-of-decoded-values)).
 - **Strings must be valid UTF-8 to decode.** A Go `string` may hold any bytes;
   the decoder throws `GobDecodeError` on one that is not UTF-8, unless
   `DecodeOptions.stringErrors` is `'replace'`, which decodes invalid sequences
@@ -43,7 +46,9 @@ title: Limitations and Performance
   With `stringErrors: 'replace'`, invalid UTF-8 keys can decode to the same
   string.
   Struct and array keys decode to fresh objects, so they never collapse, but
-  `get()` cannot find them by value: iterate the map instead.
+  `get()` cannot find them by value: iterate the map instead. With
+  `wrapInterfaces`, the keys of a `map[any]T` are `GobInterface`s, which never
+  collapse either.
 - **Recursive types need an explicit type.** `Schema.ref(() => Node)` lets a
   schema refer to itself, and `SliceOf(() => S)` a slice (or a map or an
   array) contain itself, but TypeScript cannot infer the type of a constant

@@ -1,0 +1,35 @@
+{
+  "type": "iface_typed",
+  "values": [
+    {
+      "type": "main.Point",
+      "value": {
+        "X": 3,
+        "Y": 4
+      }
+    },
+    {
+      "type": "int",
+      "value": 42
+    },
+    {
+      "type": "main.Celsius",
+      "value": 21.5
+    },
+    {
+      "type": "main.Box",
+      "value": {
+        "V": -1
+      }
+    },
+    {
+      "type": "main.S",
+      "value": [
+        null,
+        [
+          null
+        ]
+      ]
+    }
+  ]
+}

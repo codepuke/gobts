@@ -509,8 +509,8 @@ describe('descriptors of hostile types', () => {
 // Fuzz: mutated fixtures and random bytes only ever raise library errors
 // ---------------------------------------------------------------------------
 
-function drain(bytes: Uint8Array): void {
-  const dec = new GobDecoder(bytes);
+function drain(bytes: Uint8Array, options?: DecodeOptions): void {
+  const dec = new GobDecoder(bytes, options);
   // Bounded: a decoder can repeat a sticky error, and corrupt values skip
   // the messages they read.
   for (let i = 0; i < 64; i++) {
@@ -547,6 +547,19 @@ describe('fuzz', () => {
 
   test('random bytes raise only library errors', () => {
     fc.assert(fc.property(fc.uint8Array({ maxLength: 96 }), bytes => drain(bytes)), { numRuns: 3000 });
+  });
+
+  test('with wrapInterfaces, which describes types as it decodes, mutated fixtures raise only library errors', () => {
+    const iface = SMALL_FIXTURES.filter(n => n.startsWith('iface_') || n.startsWith('map_') || n.startsWith('cycle_'));
+    const edit = fc.record({ at: fc.nat(), byte: fc.integer({ min: 0, max: 255 }) });
+    fc.assert(
+      fc.property(fc.constantFrom(...iface), fc.array(edit, { minLength: 1, maxLength: 4 }), (name, edits) => {
+        const bytes = Uint8Array.from(loadTestdata(name).gobBytes);
+        for (const { at, byte } of edits) bytes[at % bytes.length] = byte;
+        drain(bytes, { wrapInterfaces: true });
+      }),
+      { numRuns: 2000 },
+    );
   });
 });
 

@@ -167,6 +167,11 @@ type Wide300 struct {
 	F290, F291, F292, F293, F294, F295, F296, F297, F298, F299 int
 }
 
+// Celsius is a named basic type, registered as "main.Celsius" for interface
+// values. Box holds one interface value.
+type Celsius float64
+type Box struct{ V interface{} }
+
 // ArrPtr holds an array through a pointer, which Go omits when it is nil;
 // ArrVal holds one by value, which Go always sends, all-zero included.
 type ArrPtr struct {
@@ -647,6 +652,37 @@ func main() {
 	genStream(dir, "cycle_fields", []interface{}{Cycles{S: cycleS, M: cycleM, A: cycleA}})
 	genStream(dir, "cycle_top_level", []interface{}{cycleS, cycleM, cycleA})
 
+	// --- Interface values that keep their Go type (DecodeOptions.wrapInterfaces) ---
+	// A map[any]int whose keys Go keeps apart but a plain decode collapses:
+	// int(1) and int64(1) are both 1n. Written int, int64, bool, float64,
+	// string, by the names of the keys' types.
+	genSorted(dir, "map_any_typed",
+		map[interface{}]int{int(1): 1, int64(1): 2, true: 3, float64(1): 4, "a": 5},
+		[]string{"\x03int", "\x05int64", "\x04bool", "\x07float64", "\x06string"},
+		M{"type": "map_any_typed", "entries": []M{
+			{"type": "int", "key": 1, "value": 1},
+			{"type": "int64", "key": 1, "value": 2},
+			{"type": "bool", "key": true, "value": 3},
+			{"type": "float64", "key": 1.0, "value": 4},
+			{"type": "string", "key": "a", "value": 5},
+		}})
+	// Each kind of value in an interface field, and top-level interface
+	// values. They register types, so each stream comes from a fresh process.
+	// The sidecar gives each interface value's Go type and its JSON, as
+	// go_verify's box_typed and any_typed cases print them.
+	boxes := ifaceWrapFields()
+	boxTyped := make([]M, len(boxes))
+	for i, b := range boxes {
+		boxTyped[i] = typed(b.(Box).V)
+	}
+	genFresh(dir, "iface_wrap_fields", "iface_wrap_fields", M{"type": "iface_typed", "values": boxTyped})
+	tops := ifaceWrapTopLevel()
+	topTyped := make([]M, len(tops))
+	for i, v := range tops {
+		topTyped[i] = typed(v)
+	}
+	genFresh(dir, "iface_wrap_top_level", "iface_wrap_top_level", M{"type": "iface_typed", "values": topTyped})
+
 	fmt.Println("Done generating test data.")
 }
 
@@ -665,6 +701,91 @@ func main() {
 //
 // so 5,156 decodes and 5,157 does not. pygob and gobdotnet test the same N.
 const wide300Fits = 5156
+
+// registerWrapTypes registers the types the iface_wrap fixtures put in
+// interface values, under Go's default names ("main.Celsius", "time.Time").
+func registerWrapTypes() {
+	gob.Register(Celsius(0))
+	gob.Register(Point{})
+	gob.Register(Box{})
+	gob.Register(time.Time{})
+	gob.Register(map[string]int{})
+	gob.Register(map[string]interface{}{})
+	gob.Register([]interface{}{})
+	gob.Register(S{})
+	gob.Register(SM{})
+	gob.Register(SA{})
+}
+
+// ifaceWrapFields is a Box for each kind of value an interface field can
+// hold: a basic type, a slice, a map, a named basic type, a marshaler, a
+// struct, nested interfaces, interfaces in a slice and in a map, the types
+// that contain themselves through collections, and nil.
+func ifaceWrapFields() []interface{} {
+	return []interface{}{
+		Box{V: 42},
+		Box{V: []int{1, 2}},
+		Box{V: map[string]int{"a": 1}},
+		Box{V: Celsius(21.5)},
+		Box{V: time.Date(2024, time.January, 2, 3, 4, 5, 0, time.UTC)},
+		Box{V: Point{X: 3, Y: 4}},
+		Box{V: Box{V: Box{V: "deep"}}},
+		Box{V: []interface{}{int64(7), "s", nil}},
+		Box{V: map[string]interface{}{"k": 2.5}},
+		Box{V: S{nil, S{nil}}},
+		Box{V: SM{"a": SM{"b": SM{}}}},
+		Box{V: SA{nil, []SA{{nil, nil}}}},
+		Box{},
+	}
+}
+
+// ifaceWrapTopLevel are the values of top-level interface values: what
+// Encode(&x) writes for x of type any.
+func ifaceWrapTopLevel() []interface{} {
+	return []interface{}{
+		Point{X: 3, Y: 4},
+		42,
+		Celsius(21.5),
+		Box{V: int64(-1)},
+		S{nil, S{nil}},
+	}
+}
+
+// typed is an interface value's Go type and value, for a sidecar.
+func typed(v interface{}) M {
+	return M{"type": fmt.Sprintf("%T", v), "value": v}
+}
+
+// encodeChecked encodes each value with one encoder, as a top-level interface
+// value (Encode(&v)) when asInterface is set, and checks that encoding/gob
+// decodes each of them back unchanged.
+func encodeChecked(values []interface{}, asInterface bool) []byte {
+	var buf bytes.Buffer
+	enc := gob.NewEncoder(&buf)
+	for _, v := range values {
+		if asInterface {
+			must(enc.Encode(&v))
+		} else {
+			must(enc.Encode(v))
+		}
+	}
+	dec := gob.NewDecoder(bytes.NewReader(buf.Bytes()))
+	for i, v := range values {
+		var got reflect.Value
+		if asInterface {
+			got = reflect.New(reflect.TypeOf((*interface{})(nil)).Elem())
+		} else {
+			got = reflect.New(reflect.TypeOf(v))
+		}
+		if err := dec.Decode(got.Interface()); err != nil {
+			log.Fatalf("stdlib decode of value %d: %v", i, err)
+		}
+		if !reflect.DeepEqual(got.Elem().Interface(), v) {
+			log.Fatalf("value %d decoded as %#v, want %#v", i, got.Elem().Interface(), v)
+		}
+	}
+	return buf.Bytes()
+}
 
 // genFresh writes a fixture whose stream a new process writes: this program,
 // run as "-fresh mode" (see writeFresh). gob registers names, assigns type
@@ -695,6 +816,12 @@ func writeFresh(mode string) {
 	case "time_unnamed":
 		t := time.Date(2009, time.November, 10, 23, 0, 0, 0, time.UTC)
 		must(enc.Encode(TimeEvent{P: &t, A: t}))
+	case "iface_wrap_fields":
+		registerWrapTypes()
+		buf.Write(encodeChecked(ifaceWrapFields(), false))
+	case "iface_wrap_top_level":
+		registerWrapTypes()
+		buf.Write(encodeChecked(ifaceWrapTopLevel(), true))
 	case "zero_value_budget_fits":
 		must(enc.Encode(make([]Wide300, wide300Fits)))
 	case "zero_value_budget_exceeds":

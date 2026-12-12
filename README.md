@@ -94,7 +94,7 @@ obj.get('Y');                          // -7n
 | `[N]T` | `T[]` | N elements. An absent field (Go omits only a nil `*[N]T`) decodes to `null`, like an absent struct field. The length is kept in a decoded struct's schema, not on a top-level array |
 | `map[K]V` | `Map<K, V>` | Preserves non-string key types |
 | `struct` | `GobObject` | Or typed plain object with a registered factory |
-| `interface{}` | `unknown` | Concrete value embedded in stream |
+| `interface{}` | `unknown` | Concrete value embedded in stream; a `GobInterface` with `wrapInterfaces` |
 | `time.Time` | `Date` | With `DEFAULT_CODECS`; ms precision, UTC only |
 | `uuid.UUID` | `string` | Canonical hyphenated lowercase |
 | `time.Duration` | `bigint` | Nanoseconds, via `GOB_DURATION` |
@@ -413,7 +413,32 @@ The name is Go's `reflect.Type.String()`:
 | `map[string]int` | `"map[string]int"` | `MapOf(GOB_STRING, GOB_INT)` |
 | `main.Point` | `"main.Point"` | `PointSchema` |
 
-Go registers the basic types and slices of them itself, but not maps or other composites: the Go side must call `gob.Register(map[string]int{})` before it can decode one. The decoder returns non-struct interface values unwrapped (`42n`, `['a', 'b']`) and without their Go name, so re-encoding one takes a `GobInterface` again.
+Go registers the basic types and slices of them itself, but not maps or other composites: the Go side must call `gob.Register(map[string]int{})` before it can decode one. By default the decoder returns non-struct interface values unwrapped (`42n`, `['a', 'b']`) and without their Go name, so re-encoding one takes a `GobInterface` again, unless you decode with `wrapInterfaces`.
+
+### Keeping the Go type of decoded interface values: `wrapInterfaces`
+
+Decode with `wrapInterfaces: true` and every non-nil interface value comes back as a `GobInterface`, in a struct field, a slice or array element, a map key or value, or at the top level:
+
+```ts
+import { decode, encode, GobInterface, GobObject } from 'gobts';
+
+// Go: enc.Encode(Box{V: Celsius(21.5)}), with gob.Register(Celsius(0))
+const box = decode<GobObject>(bytes, { wrapInterfaces: true });
+const v = box.get('V') as GobInterface;
+v.goName;  // 'main.Celsius'
+v.type;    // GOB_FLOAT: a named basic type travels as its base type
+v.value;   // 21.5
+
+encode(box); // Go reads Box{V: Celsius(21.5)} back
+```
+
+- `goName` is the name as sent: `"int64"`, `"main.Celsius"`, `"time.Time"`, `"*main.Point"`.
+- `type` describes the concrete type: the `GOB_*` constant for a basic type, `SliceOf`/`ArrayOf`/`MapOf` for a collection, `Marshaler(name, kind)` for a marshaler, and for a struct the same `Schema` its `GobObject` carries. Structs are wrapped too; the `GobObject` inside keeps its `goName`. The decoder builds one descriptor per type and shares it.
+- A nil interface is still `null`.
+- A wrapped value re-encodes under the same name, with a type Go accepts. So `int(1)` and `int64(1)` keys of a `map[any]T` stay apart (each key is its own `GobInterface`), and a top-level interface value holding a struct re-encodes as an interface value, which Go can decode into an `any`.
+- A value a codec decoded (a `Date`) re-encodes only through the same codec: give the encoder the same codecs, or decode without codecs for a byte-exact round trip. A factory's output (`registry` or `register()`) re-encodes by field name, through the struct's schema.
+- `decode()` of a top-level interface value returns the `GobInterface`, not the bare value, whatever `T` you pass.
+- At the top level, `encode()` infers `GOB_INTERFACE` for an array or `Map` whose first element or key is a `GobInterface`.
 
 A nil interface is `null` both ways, map keys included: Go's `map[any]int{nil: 1, "a": 2}` decodes to a `Map` whose `get(null)` is `1n`, and a `null` key encodes as a nil interface.
 
@@ -535,7 +560,7 @@ try {
 }
 ```
 
-All the library's error classes extend `GobError extends Error`. `EndOfStreamError` is a `GobError` but not a `GobDecodeError`; `UnexpectedEndOfStreamError` is a `GobDecodeError`. A `DecodeOptions` value out of range throws `RangeError`. gobts does not check values against schemas, so a value that does not fit its field type (a string in a `GOB_INT` field) fails with JavaScript's own `TypeError` or `RangeError`.
+All the library's error classes extend `GobError extends Error`. `EndOfStreamError` is a `GobError` but not a `GobDecodeError`; `UnexpectedEndOfStreamError` is a `GobDecodeError`. A `DecodeOptions` value out of range (`maxDepth`, `stringErrors`, `zeroValueBudget`, `wrapInterfaces`) throws `RangeError`. gobts does not check values against schemas, so a value that does not fit its field type (a string in a `GOB_INT` field) fails with JavaScript's own `TypeError` or `RangeError`.
 
 ---
 
@@ -661,11 +686,11 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&p)
 
 - **Integers default to `bigint`.** Convert with `Number(x)` when you know the value is safe (≤ `Number.MAX_SAFE_INTEGER`).
 - **`time.Time` loses offset and sub-millisecond precision** through `TimeCodec`. Decode without it (the `GobEncoded` keeps every bit) or register a custom codec for nanosecond or offset fidelity.
-- **`interface{}` encoding needs the Go type's name.** Register a struct's schema (`encoder.register(goName, schema)`) with the fully-qualified Go name, or wrap any value in a `GobInterface(goName, type, value)`. Decoding is always self-describing and requires no registration; registering a decode-side factory is optional, and accepts either the qualified or the unqualified name. A decoded struct keeps the name as `goName` and re-encodes as it is; other interface values come back unwrapped, so re-encoding one takes a `GobInterface`.
+- **`interface{}` encoding needs the Go type's name.** Register a struct's schema (`encoder.register(goName, schema)`) with the fully-qualified Go name, or wrap any value in a `GobInterface(goName, type, value)`. Decoding is always self-describing and requires no registration; registering a decode-side factory is optional, and accepts either the qualified or the unqualified name. A decoded struct keeps the name as `goName` and re-encodes as it is; other interface values come back unwrapped, so re-encoding one takes a `GobInterface`, unless you decode with [`wrapInterfaces`](#keeping-the-go-type-of-decoded-interface-values-wrapinterfaces).
 - **No async API.** Use `decoder.feed()` inside a chunk loop for streaming over WebSockets or Node streams.
 - **A top-level array's length is not preserved.** `[3]int` decodes to `bigint[]` of length 3, which re-encodes as a slice; pass `arrayLength: 3` to `encode()` to restore wire fidelity. An array in a decoded struct keeps its length in the struct's schema.
 - **Map ordering is non-deterministic** in Go. Byte-level comparison of map-containing gob streams is unreliable: decode and compare structurally.
-- **Distinct Go map keys can collapse.** A decoded `Map` compares keys with SameValueZero, so keys Go keeps apart but JavaScript sees as equal become one entry, the last one read winning: `int(1)`, `int64(1)` and `uint(1)` in a `map[any]T` all decode to `1n`, every NaN key in a `map[float64]T` decodes to the same `NaN`, and with `stringErrors: 'replace'` invalid UTF-8 keys can decode to the same string. Struct and array keys decode to fresh objects and never collapse, but `get()` cannot find them by value: iterate instead.
+- **Distinct Go map keys can collapse.** A decoded `Map` compares keys with SameValueZero, so keys Go keeps apart but JavaScript sees as equal become one entry, the last one read winning: `int(1)`, `int64(1)` and `uint(1)` in a `map[any]T` all decode to `1n`, every NaN key in a `map[float64]T` decodes to the same `NaN`, and with `stringErrors: 'replace'` invalid UTF-8 keys can decode to the same string. Struct and array keys decode to fresh objects and never collapse, but `get()` cannot find them by value: iterate instead. With `wrapInterfaces`, the keys of a `map[any]T` are `GobInterface`s, which never collapse either.
 - **Codecs match by type name, and Go does not always send one.** A `time.Time` behind a pointer, in a map or in an array, among others, stays a `GobEncoded`; see [Values that arrive without a name](#values-that-arrive-without-a-name).
 - **Recursive types need an explicit TypeScript type** (see [Recursive types](docs/02-schemas.md#recursive-types)): a schema with `Schema.ref(() => Node)`, or a collection with an element type function, `SliceOf(() => S)`, cannot have its type inferred.
 - **`bigint` values outside `[-(2^63), 2^63-1]` throw `GobEncodeError`**, with no silent truncation.

@@ -287,10 +287,13 @@ export class GobObject {
  * Encoded on its own, it is a top-level interface value, as Go's
  * `enc.Encode(&x)` writes for `x` of type `any`. A struct in an interface
  * field can also be a `GobObject`, written under its `goName` or the name
- * its type is registered under with the encoder. The decoder returns
- * interface values unwrapped, structs as a `GobObject` that keeps the name,
- * so only re-encoding a decoded non-struct interface value takes a
- * `GobInterface`.
+ * its type is registered under with the encoder.
+ *
+ * The decoder returns interface values unwrapped by default (`42n`; a struct
+ * as a `GobObject` that keeps the name as `goName`). With
+ * `DecodeOptions.wrapInterfaces` it returns each non-nil one as a
+ * `GobInterface` whose `goName` is the name as sent and whose `type` is a
+ * descriptor of the concrete type, which re-encodes under the same name.
  */
 export class GobInterface {
   readonly goName: string;
