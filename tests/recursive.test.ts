@@ -1,5 +1,6 @@
 import { test, expect, describe } from 'bun:test';
 import { GobDecoder } from '../src/decoder.ts';
+import { GobEncodeError } from '../src/errors.ts';
 import { GobEncoder } from '../src/encoder.ts';
 import { decode, encode } from '../src/index.ts';
 import {
@@ -119,6 +120,34 @@ describe('recursive types from Go', () => {
       enc.encode(v);
       expect(await runGoVerify(name, enc.bytes())).toEqual(want);
     }
+  });
+});
+
+// type S []S contains itself through a slice alone. Reading the schema of a
+// struct holding one used to throw GobDecodeError from a property getter; it
+// is undefined now, and encoding the object is a GobEncodeError.
+describe('a type that contains itself through a slice alone', () => {
+  const { gobBytes } = loadTestdata('struct_slice_cycle');
+
+  test('decodes, and its schema is undefined', () => {
+    const w = new GobDecoder(gobBytes).decode<GobObject>();
+    expect(w.type).toBe('W');
+    expect(w.get('X')).toEqual([[], [[]]]);
+    expect(w.schema).toBeUndefined();
+    // Read again: still undefined, no throw.
+    expect(w.schema).toBeUndefined();
+  });
+
+  test('encoding it is a GobEncodeError that says why', () => {
+    const w = new GobDecoder(gobBytes).decode<GobObject>();
+    let err: unknown;
+    try {
+      new GobEncoder().encode(w);
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(GobEncodeError);
+    expect((err as Error).message).toContain('type S []S');
   });
 });
 

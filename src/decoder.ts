@@ -765,6 +765,13 @@ const PRIMITIVE_FIELDS: ReadonlyMap<number, GobFieldType> = new Map<number, GobF
 ]);
 
 /**
+ * Thrown while building a schema for a type that contains itself through
+ * slices, arrays or maps alone (Go's `type S []S`), with no struct in the
+ * cycle for a `Schema.ref` to stand in for.
+ */
+class Indescribable extends Error {}
+
+/**
  * Builds the `Schema` a decoded struct type's wire definition describes, so a
  * decoded `GobObject` can be re-encoded as it is. A schema is built the first
  * time a `GobObject`'s `schema` is read, and cached per type ID. This holds
@@ -774,7 +781,7 @@ const PRIMITIVE_FIELDS: ReadonlyMap<number, GobFieldType> = new Map<number, GobF
 class WireSchemas {
   private readonly _types: ReadonlyMap<number, WireType | null>;
   private readonly _schemas = new Map<number, Schema>();
-  private readonly _thunks = new Map<number, () => Schema>();
+  private readonly _thunks = new Map<number, () => Schema | undefined>();
   // Struct types whose schemas are being built, and composite types being
   // described: a reference back to one of them is a cycle.
   private readonly _building = new Set<number>();
@@ -790,7 +797,7 @@ class WireSchemas {
   }
 
   /** A function returning the schema of struct type `id`, shared by all its values. */
-  thunk(id: number): () => Schema {
+  thunk(id: number): () => Schema | undefined {
     let t = this._thunks.get(id);
     if (t === undefined) {
       t = () => this.schemaFor(id);
@@ -799,10 +806,16 @@ class WireSchemas {
     return t;
   }
 
-  schemaFor(id: number): Schema {
+  /**
+   * The schema of struct type `id`, or undefined when the type contains,
+   * through its fields, a type that contains itself through slices, arrays
+   * or maps alone, which a Schema cannot describe.
+   */
+  schemaFor(id: number): Schema | undefined {
     try {
       return this._schema(id);
     } catch (e) {
+      if (e instanceof Indescribable) return undefined;
       if (isStackOverflow(e)) {
         throw new GobDecodeError(`the definition of type ID ${id} nests too deeply to describe as a Schema`);
       }
@@ -847,9 +860,7 @@ class WireSchemas {
     }
     const marshaler = marshalerOf(wt);
     if (marshaler !== undefined) return Marshaler(marshaler[0], marshaler[1]);
-    if (this._building.has(id)) {
-      throw new GobDecodeError(`type ID ${id} contains itself through slices, arrays or maps, which a Schema cannot describe`);
-    }
+    if (this._building.has(id)) throw new Indescribable();
     this._building.add(id);
     let ft: GobFieldType;
     if (wt.slice !== undefined) ft = SliceOf(this._field(wt.slice.elem));

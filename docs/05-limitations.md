@@ -40,8 +40,9 @@ title: Limitations and Performance
   schema refer to itself, but TypeScript cannot infer the type of a constant
   whose initializer mentions it, so declare the fields as an interface (see
   Schemas and Types). A type that contains itself only through slices, arrays
-  or maps, with no struct in the cycle (`type S []S`), decodes but has no
-  schema to re-encode it with.
+  or maps, with no struct in the cycle (`type S []S`), decodes, but no
+  `Schema` can describe it: a decoded struct holding one has an undefined
+  `schema`, and encoding that `GobObject` is a `GobEncodeError`.
 - **Decoded nesting is capped.** A self-referential Go type (`type S []S`, or a
   linked list through an interface) lets a stream nest one level per byte, so
   the decoder follows at most `maxDepth` levels (`DecodeOptions`, default

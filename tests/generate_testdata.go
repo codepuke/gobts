@@ -110,6 +110,11 @@ type Bag struct {
 	ByName map[string]interface{}
 }
 
+// S contains itself through a slice alone, with no struct in the cycle, so no
+// Schema can describe it; W holds one.
+type S []S
+type W struct{ X S }
+
 // M is a convenience alias for building JSON sidecar maps.
 type M = map[string]interface{}
 
@@ -527,6 +532,11 @@ func main() {
 	genSorted(dir, "map_nil_key",
 		map[interface{}]int{nil: 1, "a": 2}, []string{"\x02\x00\x02\x06string"},
 		M{"type": "map_nil_key", "entries": []M{{"key": nil, "value": 1}, {"key": "a", "value": 2}}})
+
+	// --- A type that contains itself through a slice alone ---
+	genStream(dir, "struct_slice_cycle", []interface{}{
+		W{X: S{nil, S{nil}}},
+	})
 
 	fmt.Println("Done generating test data.")
 }

@@ -196,14 +196,14 @@ export class Schema<out F extends FieldMap = FieldMap> {
 export class GobObject {
   readonly type: string;
   readonly fields: Readonly<Record<string, unknown>>;
-  #schema: Schema | (() => Schema) | undefined;
+  #schema: Schema | (() => Schema | undefined) | undefined;
 
   /**
    * `schema` describes the struct to the encoder, so the object can be
    * re-encoded as it is. The decoder passes a function, which builds the
    * schema from the stream's type definitions the first time it is read.
    */
-  constructor(type: string, fields: Record<string, unknown>, schema?: Schema | (() => Schema)) {
+  constructor(type: string, fields: Record<string, unknown>, schema?: Schema | (() => Schema | undefined)) {
     this.type = type;
     this.fields = fields;
     this.#schema = schema;
@@ -212,7 +212,9 @@ export class GobObject {
   /**
    * The struct's schema: the one passed to the constructor, or, for a decoded
    * struct, the one its wire type describes, with marshaler fields as
-   * `Marshaler(name, kind)`.
+   * `Marshaler(name, kind)`. Undefined for a decoded struct whose type holds
+   * one that contains itself through slices, arrays or maps alone (Go's
+   * `type S []S`), which a `Schema` cannot describe.
    */
   get schema(): Schema | undefined {
     if (typeof this.#schema === 'function') this.#schema = this.#schema();

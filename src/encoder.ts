@@ -293,11 +293,7 @@ export class GobEncoder {
   }
 
   private _encodeGobObjectTopLevel(obj: GobObject): void {
-    if (obj.schema === undefined) {
-      throw new GobEncodeError(
-        `GobObject "${obj.type}" has no schema — provide schema when constructing: new GobObject(type, fields, schema)`,
-      );
-    }
+    if (obj.schema === undefined) throw noSchema(obj);
     this._encodeStruct(obj.fields as Record<string, unknown>, obj.schema);
   }
 
@@ -849,4 +845,16 @@ export class GobEncoder {
     if (f.kind === 'marshaler') return `m:${f.marshalerKind}:${f.typeName}`;
     return 'unknown';
   }
+}
+
+/**
+ * The error for a GobObject the encoder has no schema for. A decoded struct
+ * has one unless its type holds a type that contains itself through slices,
+ * arrays or maps alone.
+ */
+function noSchema(obj: GobObject): GobEncodeError {
+  return new GobEncodeError(
+    `GobObject "${obj.type}" has no schema: pass one to its constructor, new GobObject(type, fields, schema). ` +
+      'A decoded struct has none when its type holds a type that contains itself through slices, arrays or maps alone, such as Go\'s type S []S',
+  );
 }
