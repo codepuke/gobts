@@ -1,6 +1,6 @@
 {
   "name": "gobts",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "TypeScript port of Go's encoding/gob binary serialization format",
   "type": "module",
   "main": "./dist/index.js",

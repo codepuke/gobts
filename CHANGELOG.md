@@ -4,6 +4,60 @@ All notable changes to gobts are tracked here. The format loosely follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v0.2.0
+
+Decoded interface values can keep their Go type, slices, maps and arrays
+that contain themselves encode, and array fields follow Go: absent only as a
+nil pointer, and always of their type's length.
+
+### Breaking changes
+
+- An absent array field decodes to `null`, not `[]`. Go always sends a
+  `[N]T` field, all-zero included, so a field is absent only when Go had a
+  nil `*[N]T`; `null` re-encodes as that nil pointer, as an absent struct
+  field's `null` already did.
+- The encoder checks array lengths. An array value with any other count
+  than its type's length is a `GobEncodeError` naming both, wherever it is: a
+  struct field, a slice element, a map key or value, an interface value, or a
+  top-level value with `arrayLength`. An array field is omitted only when it
+  is `null` or `undefined`; `[]` for a `[3]T` field used to be omitted
+  silently and is now an error.
+- A decoded `GobObject`'s `schema` is never undefined. A struct holding a
+  type that contains itself through slices, maps or arrays alone (Go's
+  `type S []S`) used to have an undefined schema; it now has one, and
+  re-encodes. `schema` is undefined only for a `GobObject` constructed
+  without one.
+
+### New
+
+- `DecodeOptions.wrapInterfaces` (default `false`). When set, every non-nil
+  interface value decodes to a `GobInterface`: a struct field, a slice or
+  array element, a map key or value, and a top-level interface value. Its
+  `goName` is the name Go registered the type under, as sent (`"int64"`,
+  `"main.Celsius"`, `"time.Time"`, `"*main.Point"`); its `type` describes
+  the concrete type (a `GOB_*` constant, `SliceOf`/`ArrayOf`/`MapOf`,
+  `Marshaler(name, kind)`, or for a struct the `Schema` its `GobObject`
+  carries, which keeps its `goName`). A nil interface is still `null`. A
+  wrapped value re-encodes under the same name with a type Go accepts, so
+  `int(1)` and `int64(1)` keys of a `map[any]T` stay apart and a top-level
+  `any` holding a struct round-trips. A value a codec decoded re-encodes
+  only through the same codec. With the option, an interface value whose
+  concrete type is the interface type, which Go rejects, is a
+  `GobDecodeError`; a non-boolean option is a `RangeError`.
+- `SliceOf`, `MapOf` (its element, not its key) and `ArrayOf` take the
+  element type as a function, called once, the first time it is read, so a
+  collection can contain itself: `const S: SliceField = SliceOf(() => S)` is
+  Go's `type S []S`. The element type parameter's type is exported as
+  `ElemType`. The encoder gives a collection its type ID before its element,
+  as Go does, so each such type is defined once.
+- The decoder builds one descriptor per wire type and shares it: two decoded
+  values of one type have the same `schema` object, and a collection type's
+  descriptor is the same object wherever it appears.
+- At the top level, `encode()` infers `GOB_INTERFACE` as the element or key
+  type of an array or `Map` whose first element or key is a `GobInterface`.
+- CI: `.github/workflows/test.yml` runs the tests, with Go for the
+  cross-validation, and both type checks on every push and pull request.
+
 ## v0.1.0
 
 The first release. gobts reads and writes Go's `encoding/gob` wire format in

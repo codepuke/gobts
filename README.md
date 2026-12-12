@@ -39,14 +39,14 @@ To look inside a gob stream without knowing its types, use [gobspect](https://gi
 gobts is not published to the npm registry. Install the tarball attached to the GitHub release:
 
 ```sh
-npm install https://github.com/codepuke/gobts/releases/download/v0.1.0/gobts-0.1.0.tgz
-bun add https://github.com/codepuke/gobts/releases/download/v0.1.0/gobts-0.1.0.tgz
+npm install https://github.com/codepuke/gobts/releases/download/v0.2.0/gobts-0.2.0.tgz
+bun add https://github.com/codepuke/gobts/releases/download/v0.2.0/gobts-0.2.0.tgz
 ```
 
 Or let npm build it from the tagged source (its `prepare` script compiles `dist/`):
 
 ```sh
-npm install github:codepuke/gobts#v0.1.0
+npm install github:codepuke/gobts#v0.2.0
 ```
 
 Do not `npm install gobts`: a package of that name on the registry, if there is one, is not this library.

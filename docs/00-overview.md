@@ -29,15 +29,15 @@ describes the bytes this library reads and writes.
 the GitHub release, with npm or Bun:
 
 ```sh
-npm install https://github.com/codepuke/gobts/releases/download/v0.1.0/gobts-0.1.0.tgz
-bun add https://github.com/codepuke/gobts/releases/download/v0.1.0/gobts-0.1.0.tgz
+npm install https://github.com/codepuke/gobts/releases/download/v0.2.0/gobts-0.2.0.tgz
+bun add https://github.com/codepuke/gobts/releases/download/v0.2.0/gobts-0.2.0.tgz
 ```
 
 Or let npm build it from the tagged source, which its `prepare` script
 compiles:
 
 ```sh
-npm install github:codepuke/gobts#v0.1.0
+npm install github:codepuke/gobts#v0.2.0
 ```
 
 Do not `npm install gobts`: a package of that name on the registry, if there is
