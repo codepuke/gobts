@@ -5,7 +5,7 @@ title: Schemas and Types
 # Schemas and Types
 
 A `Schema` describes the shape of a Go type to the encoder. Schemas are required
-for encoding structs and are never needed for decoding — a gob stream carries
+for encoding structs and are never needed for decoding: a gob stream carries
 its own type definitions.
 
 :::examples define-schema
@@ -36,7 +36,7 @@ exported as constants; composites come from factory functions.
 ## Nested structs
 
 A `Schema` is itself a valid field type, so structs nest directly with no
-wrapper. On the wire a nested struct field is unwrapped — raw delta-encoded
+wrapper. On the wire a nested struct field is unwrapped: raw delta-encoded
 bytes with no type definition and no byte-count prefix of its own.
 
 :::examples nested-struct
@@ -74,7 +74,9 @@ nil pointer. A ref works anywhere a field type does, `SliceOf(Schema.ref(() =>
 TreeSchema))` included. The encoder gives each type its ID before describing its
 fields, so each recursive type is defined once, as Go defines it. A struct
 decoded from Go carries a schema whose recursive fields are refs too, so it
-re-encodes as it is.
+re-encodes as it is. A type that contains itself through slices, arrays or
+maps alone, with no struct in the cycle (`type S []S`), is the exception: no
+schema can describe it (see [Limitations](05-limitations.md#limitations)).
 
 ## Deriving TypeScript types
 
@@ -89,11 +91,12 @@ a job for a validation library.
 
 ## Named Go types
 
-`SemanticType` maps a named Go type — `type Status string` — onto a TypeScript
-type, converting as it encodes.
+`SemanticType` maps a named Go type, such as `type Status string`, onto a
+TypeScript type, converting as it encodes.
 
 :::examples semantic-type
 
 The conversion is **encode-side only**. The decoder has no schema to infer the
 semantic type from, so it hands back the underlying wire primitive (`bigint`,
-`number`, `string`, …). Apply your own conversion after decoding.
+`number`, `string`, …). Apply your own conversion after decoding; the
+descriptor's own `decode` will do (`GOB_STATUS.decode(user.get('Status'))`).

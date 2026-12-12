@@ -37,7 +37,7 @@ Two details are easy to get wrong here:
 
 ### Values other than structs
 
-A registered schema covers structs. An interface can hold any value, though,
+A `GobObject` covers structs. An interface can hold any value, though,
 and Go sends ints, strings, slices and maps there too. To encode one, wrap it
 in a `GobInterface` with its Go name and its gob type:
 
@@ -91,6 +91,8 @@ So an interface's byte count covers only the first chunk of its value. The
 decoder ignores it and reads the value in place, as Go's own decoder does, and
 the encoder writes the same layout Go does. Both directions are checked against
 Go for three levels of nesting and for interfaces inside slices and maps.
+gobspect's wire format reference walks through the layout under
+[Interface Encoding](https://github.com/codepuke/gobspect/blob/main/docs/03-wire-format.md#interface-encoding).
 
 ### Two names, one value
 
@@ -99,8 +101,8 @@ header, and the unqualified `CommonType.Name` in the inline type definition. The
 decoded `GobObject` reports the unqualified name as `type` and the registered
 one, verbatim, as `goName`. An optional decode-side factory registered with
 `decoder.register()` matches on either, qualified first and unqualified as a
-fallback. Registering the unqualified name is the
-portable choice, since it is also what the Python and C# ports key on.
+fallback. Registering the unqualified name is the portable choice, since it is
+also what the Python and C# ports key on.
 
 Decoding never *requires* any of this. The stream is self-describing; a factory
 only lets you swap the resulting `GobObject` for a value of your own shape.
@@ -128,11 +130,15 @@ deltas, so the omitted `Y` comes back as `0n`.
 ## Wire format notes
 
 These are the behaviours most likely to surprise you when comparing output
-against Go by hand.
+against Go by hand. gobspect's
+[wire format reference](https://github.com/codepuke/gobspect/blob/main/docs/03-wire-format.md)
+describes the whole format.
 
-- **User type IDs start at 65.** A fresh encoder always begins there, but a Go
-  encoder in a long-running process may already have assigned 65…N to earlier
-  types. So byte-level comparison against Go-generated `.gob` files is reliable
+- **User type IDs differ from Go's.** A fresh `gobts` encoder numbers user
+  types from 65. Go numbers them from 64 in a fresh process, and assigns them
+  process-wide, so a Go program that has already encoded other types uses
+  higher IDs. IDs are labels local to a stream, so all of these are correct,
+  but byte-level comparison against Go-generated `.gob` files is reliable
   **only for scalars**, which carry no user type IDs. For structs, slices of
   structs, and maps, decode both sides and compare values structurally.
 
@@ -140,11 +146,13 @@ against Go by hand.
   map-containing stream varies between runs. Never byte-compare such output.
 
 - **Floats are byte-reversed IEEE 754**, then encoded as an unsigned integer.
-  That is deliberate — it makes trailing zeros compress.
+  That is deliberate: it makes trailing zeros compress.
 
-- **Collection wire types carry an empty `CommonType.Name`**, so the `Id` field
-  arrives with delta 2, skipping the absent name. This is the single most common
-  source of off-by-one delta bugs.
+- **An unnamed collection type carries an empty `CommonType.Name`.** Go writes
+  `[]int` or `map[string]int` with no name, so the `Id` field arrives with
+  delta 2, skipping the absent name; a named one, such as `type IDs []int`,
+  carries `"IDs"` and its `Id` arrives with delta 1. Getting this wrong is the
+  most common source of off-by-one delta bugs.
 
 - **The first field delta is 1, not 0.** Field indices start at −1, and a delta
   of 0 terminates the struct.

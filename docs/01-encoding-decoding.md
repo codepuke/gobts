@@ -7,19 +7,20 @@ title: Encoding and Decoding
 `encode(value, options?)` and `decode(bytes, options?)` are one-shot
 conveniences that build a fresh encoder or decoder per call. `GobEncoder` and
 `GobDecoder` are the stream-oriented forms, and they keep type state across
-messages.
+messages. Encoding a struct takes a `Schema`, described on
+[Schemas and Types](02-schemas.md); decoding never does.
 
 ## Scalars
 
-Scalar values — integers, floats, booleans, strings — need no schema at all: the
+Scalar values (integers, floats, booleans, strings) need no schema at all: the
 wire type is inferred from the value itself.
 
 :::examples encode-scalars
 
 ## Collections
 
-A top-level slice or map carries no struct schema, so the element type — and for
-maps the key type — has to be named explicitly. The same applies to empty
+A top-level slice or map carries no struct schema, so the element type, and for
+maps the key type, has to be named explicitly. The same applies to empty
 collections, where there is no value to infer from.
 
 :::examples encode-slice
@@ -40,7 +41,7 @@ at any time, which is how you drive it from a socket or a chunked HTTP body.
 
 :::examples stream-multiple-values
 
-`gobts` has no async API. Wrap the decoder in your own chunk loop — the caller
+`gobts` has no async API. Wrap the decoder in your own chunk loop: the caller
 owns whatever stream they put around it, and the library never opens, closes, or
 manages one.
 
@@ -51,8 +52,8 @@ values; `tryDecode()` reports it as `{ ok: false }` instead. End of stream is
 never swallowed silently, so a partial message cannot be mistaken for a complete
 one.
 
-A buffer that ends partway through a value — inside a message, or between the
-messages of a value that spans several — is different. `decode()` throws
+A buffer that ends partway through a value, inside a message or between the
+messages of a value that spans several, is different. `decode()` throws
 `UnexpectedEndOfStreamError` and consumes nothing, so the same call succeeds once
 `feed()` has supplied the rest. `tryDecode()` returns `{ ok: false }` here too,
 since the rest may still be on its way; `hasMore()` tells the two cases apart,
@@ -63,7 +64,10 @@ staying `true` while a partial value is buffered.
 ## Reading untyped structs
 
 Without a registered factory, a struct decodes to a `GobObject`: the Go type
-name plus the field names and values that arrived on the wire.
+name plus the field names and values that arrived on the wire, and a schema, so
+it re-encodes as it is. A struct from an interface field also keeps the name Go
+registered its type under, as `goName` (see
+[Go Interoperability](04-go-interop.md#interface-fields)).
 
 :::examples dynamic-field-access
 
@@ -73,15 +77,21 @@ confuses structured clone.
 
 ## Errors
 
-Every error class extends `GobError`, which extends `Error`.
+The library's own error classes extend `GobError`, which extends `Error`.
+`EndOfStreamError` is not a `GobDecodeError`; `UnexpectedEndOfStreamError` is.
 
 | Class | Raised when |
 |---|---|
-| `GobDecodeError` | The wire data is malformed, references an unknown type, nests deeper than `maxDepth`, holds a string that is not valid UTF-8 (unless `stringErrors: 'replace'`), or a codec rejects its bytes |
+| `GobDecodeError` | The wire data is malformed, references an unknown type, nests deeper than `maxDepth`, overdraws the zero-value budget, holds a string that is not valid UTF-8 (unless `stringErrors: 'replace'`), or a codec rejects its bytes |
 | `UnexpectedEndOfStreamError` | The buffer ended partway through a value (a `GobDecodeError`) |
-| `GobEncodeError` | A value is out of range, or a schema is unsupported |
-| `EndOfStreamError` | The buffer ended cleanly between two values |
-| `TypeError` | A decoded value does not match the type asserted in `decode<T>()` |
+| `EndOfStreamError` | The buffer ended cleanly between two values (a `GobError`, not a `GobDecodeError`) |
+| `GobEncodeError` | A `bigint` is out of range, a marshaler value has no codec of its kind, an interface value has no Go name or schema, or a schema is unsupported |
+| `RangeError` | A `DecodeOptions` value is out of range: `maxDepth`, `stringErrors` or `zeroValueBudget`. Also raised by JavaScript itself for a `number` that is not an integer in an integer field |
+| `TypeError` | Raised by JavaScript itself when a value does not fit its field type, such as a string in a `GOB_INT` field |
 
-Note that a `bigint` outside `[-(2^63), 2^63 - 1]` raises `GobEncodeError`
-rather than truncating silently.
+`decode<T>()` is an unchecked cast, like `as T`: it never checks the decoded
+value against `T`, and there is no runtime validation of values against a
+schema in either direction. A `bigint` outside `[-(2^63), 2^63 - 1]` raises
+`GobEncodeError` rather than truncating silently. The limits that turn a
+hostile stream into a `GobDecodeError` are listed under
+[Limits](05-limitations.md#limits).
