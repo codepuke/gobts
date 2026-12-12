@@ -9,13 +9,11 @@ import { DEFAULT_CODECS } from '../src/codecs/index.ts';
 
 test('time-values: Go time.Time round-trips as a Date', () => {
   // snippet:start time-values
-  // Go's time.Time implements GobEncoder (not BinaryMarshaler) and arrives on
-  // the wire under the unqualified type name "Time".
+  // gob sends a time.Time through its GobEncode method, under the unqualified
+  // type name "Time". TimeCodec is a 'gob' codec, so the encoder writes the
+  // Date the same way.
   const enc = new GobEncoder({ codecs: DEFAULT_CODECS });
-  enc.encode(new Date('2009-11-10T23:00:00.000Z'), {
-    marshalerType: 'Time',
-    marshalerKind: 'gob',
-  });
+  enc.encode(new Date('2009-11-10T23:00:00.000Z'), { marshalerType: 'Time' });
 
   const when = decode<Date>(enc.bytes(), { codecs: DEFAULT_CODECS });
   when.toISOString(); // "2009-11-10T23:00:00.000Z"
@@ -29,12 +27,10 @@ test('time-values: Go time.Time round-trips as a Date', () => {
 
 test('uuid-values: Go uuid.UUID round-trips as a canonical string', () => {
   // snippet:start uuid-values
-  // uuid.UUID is a BinaryMarshaler, wire type name "UUID".
+  // uuid.UUID is a BinaryMarshaler, wire type name "UUID", and UuidCodec is a
+  // 'binary' codec.
   const enc = new GobEncoder({ codecs: DEFAULT_CODECS });
-  enc.encode('6ba7b810-9dad-11d1-80b4-00c04fd430c8', {
-    marshalerType: 'UUID',
-    marshalerKind: 'binary',
-  });
+  enc.encode('6ba7b810-9dad-11d1-80b4-00c04fd430c8', { marshalerType: 'UUID' });
 
   // Decodes to the canonical hyphenated lowercase form, matching the output of
   // crypto.randomUUID().
@@ -62,10 +58,11 @@ test('custom-marshaler: teach gobts a marshaler type of your own', () => {
     },
   };
 
-  // Register under the unqualified Go type name, on both sides.
+  // Register under the unqualified Go type name, on both sides. The codec's
+  // kind is the Go interface gob uses for the type: 'binary' here.
   const enc = new GobEncoder();
   enc.registerCodec('Celsius', CelsiusCodec);
-  enc.encode(21.5, { marshalerType: 'Celsius', marshalerKind: 'binary' });
+  enc.encode(21.5, { marshalerType: 'Celsius' });
 
   const dec = new GobDecoder(enc.bytes());
   dec.registerCodec('Celsius', CelsiusCodec);

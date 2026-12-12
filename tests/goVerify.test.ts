@@ -171,6 +171,25 @@ describe('go_verify: codecs', () => {
     const result = await runGoVerify('scalar_uuid', bytes) as string;
     expect(result).toBe(uuid);
   });
+
+  // Regression: the top-level kind defaulted to 'gob' rather than coming from
+  // the codec, so a uuid.UUID written without marshalerKind was a GobEncoder
+  // value, and Go rejected it.
+  maybeTest('scalar_uuid: the kind comes from UuidCodec when the options leave it out', async () => {
+    const uuid = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
+    for (const codecs of [{ UUID: UuidCodec }, DEFAULT_CODECS]) {
+      const enc = new GobEncoder({ codecs });
+      enc.encode(uuid, { marshalerType: 'UUID' });
+      expect(await runGoVerify('scalar_uuid', enc.bytes())).toBe(uuid);
+    }
+  });
+
+  maybeTest('scalar_time: the kind comes from TimeCodec when the options leave it out', async () => {
+    const enc = new GobEncoder({ codecs: DEFAULT_CODECS });
+    enc.encode(new Date(1257894000 * 1000), { marshalerType: 'Time' });
+    const result = await runGoVerify('scalar_time', enc.bytes()) as { unix: number };
+    expect(result.unix).toBe(1257894000);
+  });
 });
 
 // Decode a Go stream, re-encode what was decoded, and Go reads the same

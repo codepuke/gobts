@@ -411,10 +411,8 @@ const date = decode(bytes, { codecs: DEFAULT_CODECS }) as Date;
 
 // Encode a Date → Go time.Time
 const enc = new GobEncoder({ codecs: DEFAULT_CODECS });
-enc.encode(new Date('2009-11-10T23:00:00.000Z'), {
-  marshalerType: 'Time',
-  marshalerKind: 'gob',
-});
+// TimeCodec is a 'gob' codec, the kind gob uses for time.Time.
+enc.encode(new Date('2009-11-10T23:00:00.000Z'), { marshalerType: 'Time' });
 
 // Decode a Go uuid.UUID → string
 const uuid = decode(bytes, { codecs: DEFAULT_CODECS }) as string;
@@ -464,7 +462,7 @@ const enc = new GobEncoder({ codecs: { MyType: MyCodec } });
 const dec = new GobDecoder(bytes, { codecs: { MyType: MyCodec } });
 ```
 
-The `kind` must match how the Go type is registered in its package (`encoding.GobEncoder` → `'gob'`; `encoding.BinaryMarshaler` → `'binary'`; `encoding.TextMarshaler` → `'text'`). A mismatch produces bytes that Go rejects.
+The `kind` is the Go interface gob uses for the type: `'gob'` for a `GobEncoder` (gob prefers it when a type implements several, as `time.Time` does), otherwise `'binary'` for a `BinaryMarshaler` (the wire's `'text'` kind, for `TextMarshaler`, is one Go's encoder does not use). The decoder applies a codec only to values of its kind and leaves others as `GobEncoded`. The encoder writes a codec's values as its kind, so `encode(value, { marshalerType: 'MyType' })` needs no `marshalerKind`, and naming a different kind is a `GobEncodeError`.
 
 `decode()` should throw on bytes the Go type's unmarshal method would reject, and return `KEEP_ENCODED` for well-formed bytes `MyType` cannot represent; the decoder then returns a `GobEncoded`. Anything a codec throws reaches the caller as `GobDecodeError` (from `decode`) or `GobEncodeError` (from `encode`), with the original error as `cause`.
 

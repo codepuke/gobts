@@ -25,6 +25,11 @@ import {
  * `GobEncoded`. The decoder reports either failure as `GobDecodeError`, and
  * the encoder reports a failing `encode` as `GobEncodeError`, with the
  * codec's error as the `cause`.
+ *
+ * `kind` is the Go interface gob uses for the type: `'gob'` (`GobEncoder`),
+ * `'binary'` (`encoding.BinaryMarshaler`) or `'text'`. The decoder applies a
+ * codec only to values of that kind, and the encoder writes the codec's
+ * values as that kind.
  */
 export interface Codec<T> {
   readonly kind: MarshalerKind;
@@ -715,13 +720,15 @@ export class GobDecoder {
 
   /**
    * Decode a marshaler value's bytes with the codec registered for its type
-   * name, or keep them as a `GobEncoded` when there is none or the codec
-   * cannot represent the value.
+   * name, or keep them as a `GobEncoded` when there is none, when the codec is
+   * for another marshaler kind than the wire's (the bytes of one Go type's
+   * `GobEncode` and `MarshalBinary` need not agree), or when the codec cannot
+   * represent the value.
    */
   private _applyCodec(wt: WireType, data: Uint8Array): unknown {
     const [typeName, kind] = marshalerOf(wt)!;
     const codec = this._codecRegistry.get(typeName);
-    if (codec === undefined) {
+    if (codec === undefined || codec.kind !== kind) {
       return new GobEncoded(typeName, data, kind);
     }
     let v: unknown;

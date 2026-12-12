@@ -11,7 +11,7 @@ const SECS_FROM_YEAR1_TO_UNIX_EPOCH = 62135596800n;
 const MAX_DATE_MS = 8_640_000_000_000_000n;
 
 /**
- * Codec for Go's `time.Time`, which implements `encoding.GobEncoder`.
+ * Codec for Go's `time.Time`, as gob sends it: through `GobEncode`.
  *
  * Decoding accepts exactly what Go's `Time.UnmarshalBinary` accepts:
  *
@@ -35,8 +35,11 @@ const MAX_DATE_MS = 8_640_000_000_000_000n;
  *
  * Encoding writes version 1 with the UTC offset.
  *
- * IMPORTANT: `kind` must be 'gob' because time.Time implements encoding.GobEncoder,
- * NOT encoding.BinaryMarshaler. Using 'binary' produces bytes Go rejects.
+ * `kind` is 'gob': time.Time implements both encoding.GobEncoder and
+ * encoding.BinaryMarshaler, and gob uses GobEncoder when a type has both, so
+ * its values always arrive as 'gob' marshaler values. Go rejects a time.Time
+ * written as 'binary', and the decoder leaves a 'binary' value named "Time"
+ * as a GobEncoded.
  */
 export const TimeCodec: Codec<Date> = {
   kind: 'gob',

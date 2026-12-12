@@ -23,7 +23,11 @@ export interface EncodeOptions {
   codecs?: CodecMap;
   /** For top-level marshaler types (e.g., time.Time, uuid.UUID). Unqualified Go type name. */
   marshalerType?: string;
-  /** Marshaler kind: 'gob' | 'binary' | 'text'. Defaults to 'gob', or to a `GobEncoded` value's own kind. */
+  /**
+   * Marshaler kind: 'gob' | 'binary' | 'text'. Defaults to the kind of the
+   * codec registered for `marshalerType`, or to a `GobEncoded` value's own
+   * kind. A value a codec encodes must be of the codec's kind.
+   */
   marshalerKind?: MarshalerKind;
 }
 
@@ -119,10 +123,11 @@ export class GobEncoder {
 
     if (options?.marshalerType !== undefined || value instanceof GobEncoded) {
       // A GobEncoded is written verbatim, as the type and kind it came with
-      // unless the options say otherwise.
+      // unless the options say otherwise. Any other value is written by the
+      // codec registered for the type, as the codec's kind.
       const raw = value instanceof GobEncoded ? value : undefined;
       const typeName = options?.marshalerType ?? raw!.typeName;
-      const marshalerKind = options?.marshalerKind ?? raw?.kind ?? 'gob';
+      const marshalerKind = options?.marshalerKind ?? raw?.kind ?? this._codecFor(typeName).kind;
       this._encodeMarshalerTopLevel(value, typeName, marshalerKind);
       return;
     }
@@ -278,7 +283,7 @@ export class GobEncoder {
     const ft: GobFieldType = { kind: 'marshaler', typeName, marshalerKind };
     this._sendTopLevelType(ft);
     const typeId = this._typeIdOf(ft);
-    const data = this._marshal(value, typeName);
+    const data = this._marshal(value, typeName, marshalerKind);
     const payload = new GobWriter();
     payload.writeInt(BigInt(typeId));
     payload.writeUInt(0n); // singleton wrapper
@@ -371,7 +376,7 @@ export class GobEncoder {
     }
 
     if (ft.kind === 'marshaler') {
-      const data = this._marshal(value, ft.typeName);
+      const data = this._marshal(value, ft.typeName, ft.marshalerKind);
       out.writeUInt(BigInt(data.length));
       out.writeRaw(data);
       return;
@@ -380,15 +385,27 @@ export class GobEncoder {
     throw new GobEncodeError(`writeFieldValue: unsupported field type kind "${(ft as {kind:string}).kind}"`);
   }
 
-  /**
-   * A marshaler value's bytes: a `GobEncoded`'s own, verbatim, or else what
-   * the codec registered for the type makes of the value.
-   */
-  private _marshal(value: unknown, typeName: string): Uint8Array {
-    if (value instanceof GobEncoded) return value.data;
+  /** The codec registered for a marshaler type. */
+  private _codecFor(typeName: string): Codec<unknown> {
     const codec = this._codecRegistry.get(typeName);
     if (codec === undefined) {
       throw new GobEncodeError(`no codec registered for marshaler type "${typeName}"`);
+    }
+    return codec;
+  }
+
+  /**
+   * A marshaler value's bytes: a `GobEncoded`'s own, verbatim, or else what
+   * the codec registered for the type makes of the value, which must be a
+   * codec for the kind being written.
+   */
+  private _marshal(value: unknown, typeName: string, kind: MarshalerKind): Uint8Array {
+    if (value instanceof GobEncoded) return value.data;
+    const codec = this._codecFor(typeName);
+    if (codec.kind !== kind) {
+      throw new GobEncodeError(
+        `the codec registered for marshaler type "${typeName}" writes '${codec.kind}' values, not '${kind}': a Go type's marshaler kinds need not share a format`,
+      );
     }
     try {
       return codec.encode(value);

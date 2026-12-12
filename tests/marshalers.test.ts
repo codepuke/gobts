@@ -234,3 +234,83 @@ describe('codec errors', () => {
     expect(err.cause).toBe(boom);
   });
 });
+
+// ---------------------------------------------------------------------------
+// A codec is for one marshaler kind, in both directions
+// ---------------------------------------------------------------------------
+
+describe('codec kind', () => {
+  const celsius = (kind: 'gob' | 'binary' | 'text'): Uint8Array => {
+    const enc = new GobEncoder();
+    enc.encode(new GobEncoded('Celsius', new Uint8Array(8), kind));
+    return enc.bytes();
+  };
+  const CelsiusCodec: Codec<number> = {
+    kind: 'binary',
+    encode: () => new Uint8Array(8),
+    decode: () => 21.5,
+  };
+
+  test('the decoder applies a codec only to values of its kind', () => {
+    const codecs = { Celsius: CelsiusCodec as Codec<unknown> };
+    expect(new GobDecoder(celsius('binary'), { codecs }).decode<number>()).toBe(21.5);
+    for (const kind of ['gob', 'text'] as const) {
+      const v = new GobDecoder(celsius(kind), { codecs }).decode();
+      expect(v).toBeInstanceOf(GobEncoded);
+      expect((v as GobEncoded).kind).toBe(kind);
+    }
+  });
+
+  test('a Go uuid.UUID (binary) stays GobEncoded under a gob-kind codec', () => {
+    const { gobBytes } = loadTestdata('scalar_uuid');
+    const wrongKind: Codec<string> = { kind: 'gob', encode: () => new Uint8Array(16), decode: () => 'nope' };
+    const v = new GobDecoder(gobBytes, { codecs: { UUID: wrongKind as Codec<unknown> } }).decode();
+    expect(v).toBeInstanceOf(GobEncoded);
+    expect((v as GobEncoded).kind).toBe('binary');
+    expect(new GobDecoder(gobBytes, { codecs: DEFAULT_CODECS }).decode<string>()).toBe('6ba7b810-9dad-11d1-80b4-00c04fd430c8');
+  });
+
+  test('a "Time" value written as binary is not decoded by TimeCodec', () => {
+    const { gobBytes } = loadTestdata('scalar_time');
+    const time = new GobDecoder(gobBytes).decode<GobEncoded>();
+    const enc = new GobEncoder();
+    enc.encode(new GobEncoded('Time', time.data, 'binary'));
+    const v = new GobDecoder(enc.bytes(), { codecs: DEFAULT_CODECS }).decode();
+    expect(v).toBeInstanceOf(GobEncoded);
+    expect((v as GobEncoded).kind).toBe('binary');
+  });
+
+  test("a top-level value is written as its codec's kind", () => {
+    const enc = new GobEncoder({ codecs: { ...DEFAULT_CODECS, Celsius: CelsiusCodec as Codec<unknown> } });
+    enc.encode('6ba7b810-9dad-11d1-80b4-00c04fd430c8', { marshalerType: 'UUID' });
+    enc.encode(new Date(0), { marshalerType: 'Time' });
+    enc.encode(21.5, { marshalerType: 'Celsius' });
+    const kinds = decodeAll(enc.bytes()).map(v => (v as GobEncoded).kind);
+    expect(kinds).toEqual(['binary', 'gob', 'binary']);
+  });
+
+  test('a kind other than the codec\'s is a GobEncodeError, at the top level and in a field', () => {
+    const enc = new GobEncoder({ codecs: DEFAULT_CODECS });
+    const top = caught(() => enc.encode('6ba7b810-9dad-11d1-80b4-00c04fd430c8', { marshalerType: 'UUID', marshalerKind: 'gob' }));
+    expect(top).toBeInstanceOf(GobEncodeError);
+    expect(top.message).toContain("'binary'");
+    const S = new Schema('HasUUID', { ID: Marshaler('UUID', 'gob') });
+    const field = caught(() => enc.encode({ ID: '6ba7b810-9dad-11d1-80b4-00c04fd430c8' }, { schema: S }));
+    expect(field).toBeInstanceOf(GobEncodeError);
+    // Nothing was written by either failure.
+    expect(enc.bytes().length).toBe(0);
+  });
+
+  test('a GobEncoded keeps its own kind; an explicit marshalerKind overrides it', () => {
+    const enc = new GobEncoder({ codecs: DEFAULT_CODECS });
+    enc.encode(new GobEncoded('UUID', new Uint8Array(16), 'binary'));
+    enc.encode(new GobEncoded('UUID', new Uint8Array(16), 'binary'), { marshalerKind: 'text' });
+    expect(decodeAll(enc.bytes()).map(v => (v as GobEncoded).kind)).toEqual(['binary', 'text']);
+  });
+
+  test('a marshaler type with no codec, and no GobEncoded, is a GobEncodeError', () => {
+    const err = caught(() => new GobEncoder().encode(21.5, { marshalerType: 'Celsius' }));
+    expect(err).toBeInstanceOf(GobEncodeError);
+    expect(err.message).toContain('no codec registered');
+  });
+});

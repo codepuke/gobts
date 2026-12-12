@@ -34,9 +34,10 @@ the wrong one is a silent mismatch, not an error.
 
 ## time.Time
 
-`time.Time` implements `GobEncoder`, **not** `BinaryMarshaler`. Its codec must
-advertise `kind: 'gob'` so the encoder emits wire-type field index 4
-(`GobEncoderT`); declaring it as `'binary'` produces a stream Go rejects.
+`time.Time` implements both `GobEncoder` and `BinaryMarshaler`. gob uses
+`GobEncoder` when a type implements both, so a time always arrives as a
+`'gob'` marshaler value, and `TimeCodec` is a `'gob'` codec. Go rejects a
+`time.Time` written as `'binary'`.
 
 :::examples time-values
 
@@ -65,6 +66,15 @@ keeps it JSON-friendly and directly comparable.
 
 A `Codec<T>` declares its kind and converts in both directions. Register it on
 the encoder, the decoder, or both, under the Go type's unqualified name.
+
+The kind is the Go interface gob uses for the type: `'gob'` for a
+`GobEncoder`, which gob prefers when a type implements several, otherwise
+`'binary'` for a `BinaryMarshaler`. (The wire also has a `'text'` kind, for
+`TextMarshaler`, which Go's encoder does not use.) The decoder applies a codec only to values of its
+kind and leaves any other as a `GobEncoded`, since one Go type's `GobEncode`
+and `MarshalBinary` need not write the same bytes. The encoder writes a codec's
+values as its kind, so `encode(value, { marshalerType })` needs no
+`marshalerKind`; naming a different one is a `GobEncodeError`.
 
 :::examples custom-marshaler
 

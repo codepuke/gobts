@@ -615,7 +615,7 @@ export class UnexpectedEndOfStreamError extends GobDecodeError {} // buffer ende
 
 ### TimeCodec Details
 
-Go's `time.Time` wire format (15 bytes, via `GobEncoder` — NOT `BinaryMarshaler`, despite common assumption):
+Go's `time.Time` wire format (15 bytes, via `GobEncoder`; `time.Time` also implements `BinaryMarshaler`, but gob prefers `GobEncoder` when a type has both):
 
 ```
 byte[0]:     version = 1
@@ -625,7 +625,7 @@ byte[13..14]: timezone offset in minutes (int16 big-endian)
               -1 = UTC sentinel (distinguishes from zone name "UTC")
 ```
 
-The `TimeCodec` registers under the kind `"gob"` (not `"binary"`). This matches the bug the `gobdotnet` implementation hit: `time.Time` implements `encoding.GobEncoder`, not `BinaryMarshaler`. Wire-type field index 4 is `GobEncoderT`, and the codec's `kind` controls which field index the encoder emits.
+The `TimeCodec` registers under the kind `"gob"` (not `"binary"`). This matches the bug the `gobdotnet` implementation hit: `time.Time` implements both `encoding.GobEncoder` and `BinaryMarshaler`, and gob uses `GobEncoder`. Wire-type field index 4 is `GobEncoderT`, and the codec's `kind` controls which field index the encoder emits. The decoder applies a codec only to values of its kind.
 
 **Decoding (Go → TS):** `Date` from the transmitted seconds + nanos. **The offset is lost.** `Date` stores only UTC milliseconds since epoch and has no offset field. To preserve offset on decode, users can register a custom codec that returns a richer structure (e.g., `{ date: Date, offsetMinutes: number }` or a `Temporal.ZonedDateTime` once Temporal is broadly available).
 
@@ -1017,7 +1017,7 @@ JS `Date` is millisecond precision; Go `time.Time` is nanosecond. Sub-millisecon
 
 ### 16. `time.Time` Codec Kind Is `"gob"`, Not `"binary"`
 
-`time.Time` implements `encoding.GobEncoder`, not `BinaryMarshaler`. The codec must advertise `kind: 'gob'` so the encoder emits wire-type field index 4 (`GobEncoderT`). Using `'binary'` produces valid-looking bytes that Go rejects. The C# port hit this bug; preempt it here.
+`time.Time` implements both `encoding.GobEncoder` and `BinaryMarshaler`, and gob uses `GobEncoder`. The codec must advertise `kind: 'gob'` so the encoder emits wire-type field index 4 (`GobEncoderT`). Using `'binary'` produces valid-looking bytes that Go rejects. The C# port hit this bug; preempt it here.
 
 ### 17. The go_verify Test Harness Is Invaluable
 
