@@ -299,7 +299,7 @@ the gobts side by the harmonization pass, section 6:
 - **`stream-encode` + `stream-decode` vs `stream-multiple-values`.** gobspect,
   pygob, and gobdotnet each use one combined topic where we use two. Left as-is
   rather than renamed into a half-match; merging means rewriting our example
-  bodies and the prose in `docs/02-encoding-decoding.md`. *(Merged in section 6.)*
+  bodies and the prose in `docs/01-encoding-decoding.md`. *(Merged in section 6.)*
 - **Fixture data still diverges** on the shared multi-tab topics. gobspect uses
   `Dog`/`Pet` for `interface-values` and `2024-03-14T15:09:26Z` for
   `time-values`; ours uses `main.Point{3,4}` and `2009-11-10T23:00:00Z`;
@@ -338,7 +338,7 @@ Changes:
 - **New topic `zero-fields-omitted`** in `examples/structs.test.ts`: full
   `Point{3n,4n}` vs partial `Point{3n,0n}`, byte-length comparison shows the
   zero field absent on the wire, decode restores it.
-- **Docs:** `docs/02-encoding-decoding.md` streaming prose reworked around the
+- **Docs:** `docs/01-encoding-decoding.md` streaming prose reworked around the
   single `:::examples stream-multiple-values` block and a new Scalars section
   references `encode-scalars`; `docs/04-go-interop.md` gained a "Zero values on
   the wire" section referencing `zero-fields-omitted` (replacing the redundant
