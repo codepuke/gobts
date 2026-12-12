@@ -56,6 +56,19 @@ export interface DecodeOptions {
    * per byte. Defaults to `DEFAULT_MAX_DEPTH`.
    */
   maxDepth?: number;
+  /**
+   * The zero-value budget's rate: how many struct fields the decoder may fill
+   * per byte of the stream it reads. A decoded struct holds every field its
+   * type declares, zero-filled where the wire omits it, and gob omits zero
+   * fields, so a struct value can cost far more fields than bytes. Each
+   * decoder may fill 1,048,576 fields plus this many per byte of every message
+   * it reads (the bytes after each length prefix, type definitions included),
+   * and spends a struct type's field count on each struct value; going past it
+   * is a `GobDecodeError`. `0` leaves the 1,048,576 floor alone, and `Infinity`
+   * turns the check off. Defaults to `DEFAULT_ZERO_VALUE_BUDGET` (64): enough
+   * for a slice of 5,156 all-zero 300-field structs in one stream.
+   */
+  zeroValueBudget?: number;
 }
 
 /**
@@ -66,6 +79,12 @@ export interface DecodeOptions {
 export const DEFAULT_MAX_DEPTH = 1000;
 
 /**
+ * Default `DecodeOptions.zeroValueBudget`: 64 zero-filled struct fields per
+ * byte read, on top of the 1,048,576 floor.
+ */
+export const DEFAULT_ZERO_VALUE_BUDGET = 64;
+
+/**
  * Largest message the decoder accepts, in bytes. A declared length at or past
  * it is rejected as corrupt before anything is buffered for it. encoding/gob's
  * own limit is larger (8 GiB on 64-bit), but no JavaScript runtime holds a
@@ -74,18 +93,17 @@ export const DEFAULT_MAX_DEPTH = 1000;
 export const MAX_MESSAGE_SIZE = 1 << 30;
 
 /**
- * The zero-value budget. A decoded struct holds every declared field, so each
- * struct value fills as many slots as its type has fields, with a zero value
- * for each field the wire omits. A hostile stream could define a type with
+ * The zero-value budget's floor. A decoded struct holds every declared field,
+ * so each struct value fills as many slots as its type has fields, with a
+ * zero value for each field the wire omits. A stream could define a type with
  * 50,000 fields and follow it with one-byte values, for 50,000 slots per
- * byte. Each decoder therefore starts with FIELD_BUDGET slots, gains
- * FIELD_SLOTS_PER_BYTE for every byte of every message it reads (type
- * definitions included), and spends a struct's field count on each struct
- * value. Running out is a GobDecodeError. A constant, not an option: it bounds
- * the work by the input's size, which no legitimate stream comes near.
+ * byte. Each decoder therefore starts with ZERO_VALUE_FLOOR slots, gains
+ * DecodeOptions.zeroValueBudget (default DEFAULT_ZERO_VALUE_BUDGET) for every
+ * byte of every message it reads, type definitions included, and spends a
+ * struct's field count on each struct value, so the work is bounded by the
+ * input's size. Going past it is a GobDecodeError.
  */
-const FIELD_BUDGET = 1 << 20;
-const FIELD_SLOTS_PER_BYTE = 64;
+const ZERO_VALUE_FLOOR = 1 << 20;
 
 // Lowest type ID a stream may define (encoding/gob's firstUserId): IDs below it
 // are reserved for gob's built-in types.
@@ -196,8 +214,11 @@ export class GobDecoder {
   private readonly _msg: MessageReader;
   private _depth: number;
   private readonly _maxDepth: number;
-  // Struct field slots this decoder may still fill (see FIELD_BUDGET).
+  // Struct field slots this decoder may still fill (see ZERO_VALUE_FLOOR),
+  // the slots each byte read adds, and whether the budget is off (Infinity).
   private _budget: number;
+  private readonly _budgetRate: number;
+  private readonly _unbudgeted: boolean;
   private readonly _zeroTemplates: Map<number, ZeroTemplate>;
   // Type IDs registered by the decode() in progress, removed again if the
   // value turns out to be incomplete so that a retry after feed() can re-read
@@ -220,7 +241,7 @@ export class GobDecoder {
     this._msg = new MessageReader(stringErrors === 'strict');
     this._depth = 0;
     this._defined = [];
-    this._budget = FIELD_BUDGET;
+    this._budget = ZERO_VALUE_FLOOR;
     this._zeroTemplates = new Map();
 
     const maxDepth = options?.maxDepth ?? DEFAULT_MAX_DEPTH;
@@ -228,6 +249,14 @@ export class GobDecoder {
       throw new RangeError(`maxDepth must be a positive integer, got ${maxDepth}`);
     }
     this._maxDepth = maxDepth;
+
+    // Infinity skips the check rather than counting: Infinity * 0 is NaN.
+    const rate = options?.zeroValueBudget ?? DEFAULT_ZERO_VALUE_BUDGET;
+    if (rate !== Infinity && !(Number.isInteger(rate) && rate >= 0)) {
+      throw new RangeError(`zeroValueBudget must be a non-negative integer or Infinity, got ${String(rate)}`);
+    }
+    this._budgetRate = rate;
+    this._unbudgeted = rate === Infinity;
 
     // Pre-populate bootstrap type IDs as null.
     this._typeRegistry = new Map();
@@ -401,7 +430,7 @@ export class GobDecoder {
     }
     this._msg.load(buf.subarray(p, p + len));
     this._next = p + len;
-    this._budget += FIELD_SLOTS_PER_BYTE * len;
+    if (!this._unbudgeted) this._budget += this._budgetRate * len;
     return true;
   }
 
@@ -553,11 +582,15 @@ export class GobDecoder {
     qualifiedName?: string,
   ): GobObject | unknown {
     const numFields = structT.fields.length;
-    this._budget -= numFields;
-    if (this._budget < 0) {
-      throw new GobDecodeError(
-        `zero-value budget exhausted: a ${numFields}-field struct "${structT.common.name}" would fill more struct fields than the stream's size allows (${FIELD_BUDGET} plus ${FIELD_SLOTS_PER_BYTE} per byte read)`,
-      );
+    if (!this._unbudgeted) {
+      this._budget -= numFields;
+      if (this._budget < 0) {
+        throw new GobDecodeError(
+          `zero-value budget exhausted: a value of the ${numFields}-field struct type "${structT.common.name}" would take the decoder past ${ZERO_VALUE_FLOOR} zero-filled fields plus ${this._budgetRate} per byte read. ` +
+            `Gob omits zero fields, so a stream of wide, mostly-zero structs can cost far more fields than bytes. ` +
+            `Raise DecodeOptions.zeroValueBudget (now ${this._budgetRate}), or set it to Infinity to turn the check off`,
+        );
+      }
     }
 
     // Pre-populate all fields with their zero values. Every field is then an

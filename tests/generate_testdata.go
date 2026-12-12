@@ -116,6 +116,41 @@ type Bag struct {
 type S []S
 type W struct{ X S }
 
+// Wide300 has 300 int fields, F0 to F299. A slice of all-zero Wide300 values
+// is the shared threshold stream for the zero-value budget (see writeFresh).
+type Wide300 struct {
+	F0, F1, F2, F3, F4, F5, F6, F7, F8, F9                     int
+	F10, F11, F12, F13, F14, F15, F16, F17, F18, F19           int
+	F20, F21, F22, F23, F24, F25, F26, F27, F28, F29           int
+	F30, F31, F32, F33, F34, F35, F36, F37, F38, F39           int
+	F40, F41, F42, F43, F44, F45, F46, F47, F48, F49           int
+	F50, F51, F52, F53, F54, F55, F56, F57, F58, F59           int
+	F60, F61, F62, F63, F64, F65, F66, F67, F68, F69           int
+	F70, F71, F72, F73, F74, F75, F76, F77, F78, F79           int
+	F80, F81, F82, F83, F84, F85, F86, F87, F88, F89           int
+	F90, F91, F92, F93, F94, F95, F96, F97, F98, F99           int
+	F100, F101, F102, F103, F104, F105, F106, F107, F108, F109 int
+	F110, F111, F112, F113, F114, F115, F116, F117, F118, F119 int
+	F120, F121, F122, F123, F124, F125, F126, F127, F128, F129 int
+	F130, F131, F132, F133, F134, F135, F136, F137, F138, F139 int
+	F140, F141, F142, F143, F144, F145, F146, F147, F148, F149 int
+	F150, F151, F152, F153, F154, F155, F156, F157, F158, F159 int
+	F160, F161, F162, F163, F164, F165, F166, F167, F168, F169 int
+	F170, F171, F172, F173, F174, F175, F176, F177, F178, F179 int
+	F180, F181, F182, F183, F184, F185, F186, F187, F188, F189 int
+	F190, F191, F192, F193, F194, F195, F196, F197, F198, F199 int
+	F200, F201, F202, F203, F204, F205, F206, F207, F208, F209 int
+	F210, F211, F212, F213, F214, F215, F216, F217, F218, F219 int
+	F220, F221, F222, F223, F224, F225, F226, F227, F228, F229 int
+	F230, F231, F232, F233, F234, F235, F236, F237, F238, F239 int
+	F240, F241, F242, F243, F244, F245, F246, F247, F248, F249 int
+	F250, F251, F252, F253, F254, F255, F256, F257, F258, F259 int
+	F260, F261, F262, F263, F264, F265, F266, F267, F268, F269 int
+	F270, F271, F272, F273, F274, F275, F276, F277, F278, F279 int
+	F280, F281, F282, F283, F284, F285, F286, F287, F288, F289 int
+	F290, F291, F292, F293, F294, F295, F296, F297, F298, F299 int
+}
+
 // M is a convenience alias for building JSON sidecar maps.
 type M = map[string]interface{}
 
@@ -489,7 +524,7 @@ func main() {
 	// MarshalBinary write version 2, 16 bytes. Years beyond ±275,000 fit Go's
 	// int64 seconds but not a JavaScript Date.
 	edgeTimes := []time.Time{
-		time.Date(1850, time.January, 1, 12, 0, 0, 0, time.FixedZone("LMT", -(4*3600 + 56*60 + 2))),
+		time.Date(1850, time.January, 1, 12, 0, 0, 0, time.FixedZone("LMT", -(4*3600+56*60+2))),
 		time.Date(300000, time.January, 1, 0, 0, 0, 0, time.UTC),
 		time.Date(-300000, time.January, 1, 0, 0, 0, 0, time.UTC),
 	}
@@ -557,8 +592,31 @@ func main() {
 	genFresh(dir, "iface_any_ptr_point", "iface_any_ptr_point",
 		M{"type": "stream", "go_name": "*main.Point", "values": []interface{}{[]interface{}{M{"X": 3, "Y": 4}}}})
 
+	// --- The zero-value budget's threshold, shared by gobts, pygob and gobdotnet ---
+	// The same bytes as pygob's and gobdotnet's fixtures of the same names.
+	genFresh(dir, "zero_value_budget_fits", "zero_value_budget_fits",
+		M{"type": "zero_value_budget", "elements": wide300Fits, "fields": 300, "decodes": true})
+	genFresh(dir, "zero_value_budget_exceeds", "zero_value_budget_exceeds",
+		M{"type": "zero_value_budget", "elements": wide300Fits + 1, "fields": 300, "decodes": false})
+
 	fmt.Println("Done generating test data.")
 }
+
+// wide300Fits is the most all-zero Wide300 values a top-level slice can hold
+// and still decode under the default zero-value budget: 1,048,576 fields,
+// plus 64 per byte of every message body (the bytes after each length
+// prefix), minus 300 per struct value. A fresh process writes the slice as
+// three messages: []Wide300's definition (type ID 65), 13 bytes; Wide300's
+// (type ID 64), 2,612 bytes; and the value, N + 6 bytes for N from 256 to
+// 65,535 (type ID 2 bytes, singleton delta 1, count 3, one zero byte per
+// element). Each element earns 64 and spends 300, so N fits while
+//
+//	1,048,576 + 64 × (13 + 2,612 + N + 6) - 300 × N >= 0
+//	1,048,576 + 168,384 >= 236 × N
+//	N <= 1,216,960 / 236 = 5,156.6
+//
+// so 5,156 decodes and 5,157 does not. pygob and gobdotnet test the same N.
+const wide300Fits = 5156
 
 // genFresh writes a fixture whose stream a new process writes: this program,
 // run as "-fresh mode" (see writeFresh). gob registers names, assigns type
@@ -586,6 +644,10 @@ func writeFresh(mode string) {
 	case "iface_any_ptr_point":
 		gob.Register(&Point{})
 		must(enc.Encode([]interface{}{&Point{X: 3, Y: 4}}))
+	case "zero_value_budget_fits":
+		must(enc.Encode(make([]Wide300, wide300Fits)))
+	case "zero_value_budget_exceeds":
+		must(enc.Encode(make([]Wide300, wide300Fits+1)))
 	default:
 		log.Fatalf("unknown -fresh mode %q", mode)
 	}

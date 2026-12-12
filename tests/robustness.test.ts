@@ -5,13 +5,19 @@
 // sized by an untrusted count, or a silently wrong value.
 import { test, expect, describe } from 'bun:test';
 import fc from 'fast-check';
-import { GobDecoder, DEFAULT_MAX_DEPTH, MAX_MESSAGE_SIZE, type DecodeOptions } from '../src/decoder.ts';
-import { GobWriter } from '../src/codec.ts';
+import { GobDecoder, DEFAULT_MAX_DEPTH, DEFAULT_ZERO_VALUE_BUDGET, MAX_MESSAGE_SIZE, type DecodeOptions } from '../src/decoder.ts';
+import { GobReader, GobWriter } from '../src/codec.ts';
 import {
   EndOfStreamError, GobDecodeError, GobError, UnexpectedEndOfStreamError,
 } from '../src/errors.ts';
 import { GobObject } from '../src/types.ts';
 import { loadTestdata, normalize, TESTDATA_NAMES, messageTypeIds } from './fixtures.ts';
+
+// The zero-value budget's threshold streams are ten times the size of any
+// other fixture, and a decode of one fills 1.5 million fields, so cutting
+// them at every byte or fuzzing them takes seconds. They have tests of their
+// own (see "the shared threshold stream").
+const SMALL_FIXTURES = TESTDATA_NAMES.filter(n => !n.startsWith('zero_value_budget_'));
 
 // ---------------------------------------------------------------------------
 // Stream builders
@@ -112,7 +118,7 @@ function linkedList(links: number): Uint8Array {
   }));
 }
 
-function decodeError(bytes: Uint8Array, options?: { maxDepth?: number }): unknown {
+function decodeError(bytes: Uint8Array, options?: DecodeOptions): unknown {
   try {
     new GobDecoder(bytes, options).decode();
   } catch (e) {
@@ -362,7 +368,7 @@ function feedBytewise(bytes: Uint8Array, options?: DecodeOptions): { values: unk
 }
 
 describe('truncation', () => {
-  for (const name of TESTDATA_NAMES) {
+  for (const name of SMALL_FIXTURES) {
     test(`every cut of ${name} ends cleanly or as unexpected EOF`, () => {
       const bytes = new Uint8Array(loadTestdata(name).gobBytes);
       // The one fixture with invalid UTF-8 decodes only with replacement.
@@ -483,7 +489,7 @@ describe('fuzz', () => {
       op: fc.constantFrom('set', 'insert', 'delete'),
     });
     fc.assert(
-      fc.property(fc.constantFrom(...TESTDATA_NAMES), fc.array(edit, { minLength: 1, maxLength: 4 }), (name, edits) => {
+      fc.property(fc.constantFrom(...SMALL_FIXTURES), fc.array(edit, { minLength: 1, maxLength: 4 }), (name, edits) => {
         const bytes = Array.from(loadTestdata(name).gobBytes);
         for (const { at, byte, op } of edits) {
           const i = at % (bytes.length + 1);
@@ -529,8 +535,9 @@ describe('hostile field names', () => {
 // Every decoded struct holds all its declared fields, zero-filled where the
 // wire omits them. A wide definition followed by one-byte values used to cost
 // one zero value per field per byte, bounded by nothing but the definition.
-// Each decoder now has a budget: 1 Mi field slots, plus 64 per byte of every
-// message read, minus each struct value's field count.
+// Each decoder now has a budget: 1 Mi field slots, plus
+// DecodeOptions.zeroValueBudget (64 by default) per byte of every message
+// read, minus each struct value's field count.
 // ---------------------------------------------------------------------------
 
 describe('zero-value budget', () => {
@@ -634,6 +641,83 @@ describe('zero-value budget', () => {
     expect(rows[2_999]!.get('Field150')).toBe(7n);
     expect(rows[2_999]!.get('Field299')).toBe(0n);
     expect(rows[0]!.keys().length).toBe(300);
+  });
+
+  // The threshold stream shared with pygob and gobdotnet: make([]Wide300, N)
+  // written by a fresh Go process, all-zero 300-field elements in a
+  // top-level slice. The arithmetic is in tests/generate_testdata.go.
+  describe('the shared threshold stream', () => {
+    const fits = loadTestdata('zero_value_budget_fits');
+    const exceeds = loadTestdata('zero_value_budget_exceeds');
+    const count = (f: { expected: unknown }): number => (f.expected as { elements: number }).elements;
+
+    /** The body lengths of a stream's messages. */
+    function bodyLengths(bytes: Uint8Array): number[] {
+      const r = new GobReader(bytes);
+      const out: number[] = [];
+      while (!r.eof()) {
+        const n = Number(r.readUInt());
+        r.readRaw(n);
+        out.push(n);
+      }
+      return out;
+    }
+
+    test('5,156 elements fit the default budget and 5,157 do not, as the rule says', () => {
+      expect(count(fits)).toBe(5_156);
+      expect(count(exceeds)).toBe(5_157);
+      for (const f of [fits, exceeds]) {
+        const lengths = bodyLengths(f.gobBytes);
+        expect(lengths.slice(0, 2)).toEqual([13, 2_612]);
+        expect(lengths[2]).toBe(count(f) + 6);
+        const left = (1 << 20) + DEFAULT_ZERO_VALUE_BUDGET * lengths.reduce((a, b) => a + b) - 300 * count(f);
+        expect(left >= 0).toBe(f === fits);
+      }
+      const rows = new GobDecoder(fits.gobBytes).decode<GobObject[]>();
+      expect(rows.length).toBe(5_156);
+      expect(rows[5_155]!.keys().length).toBe(300);
+      expect(rows[5_155]!.get('F299')).toBe(0n);
+      const err = decodeError(exceeds.gobBytes);
+      expect(err).toBeInstanceOf(GobDecodeError);
+      expect((err as Error).message).toContain('zero-value budget exhausted');
+      expect((err as Error).message).toContain('DecodeOptions.zeroValueBudget');
+      expect((err as Error).message).not.toMatch(/hostile|attack/);
+    });
+
+    test('a higher rate, or Infinity, lets the larger slice decode', () => {
+      expect(new GobDecoder(exceeds.gobBytes, { zeroValueBudget: 65 }).decode<unknown[]>().length).toBe(5_157);
+      expect(new GobDecoder(exceeds.gobBytes, { zeroValueBudget: Infinity }).decode<unknown[]>().length).toBe(5_157);
+    });
+
+    test('0 leaves the 1 Mi floor alone: 3,495 elements of 300 fields', () => {
+      expect(decodeError(fits.gobBytes, { zeroValueBudget: 0 })).toBeInstanceOf(GobDecodeError);
+      expect(Math.floor((1 << 20) / 300)).toBe(3_495);
+      // The fixture's two definitions, then a slice of n all-zero elements.
+      const definitions = fits.gobBytes.subarray(0, 1 + 13 + 3 + 2_612);
+      const slice = (n: number): Uint8Array => new Uint8Array([
+        ...definitions,
+        ...stream(body(w => {
+          w.writeInt(65n);
+          w.writeUInt(0n);
+          w.writeUInt(BigInt(n));
+          for (let i = 0; i < n; i++) w.writeUInt(0n);
+        })),
+      ]);
+      expect(new GobDecoder(slice(3_495), { zeroValueBudget: 0 }).decode<unknown[]>().length).toBe(3_495);
+      expect(decodeError(slice(3_496), { zeroValueBudget: 0 })).toBeInstanceOf(GobDecodeError);
+      // The same bytes under the default rate.
+      expect(new GobDecoder(slice(3_496)).decode<unknown[]>().length).toBe(3_496);
+    });
+  });
+
+  test('zeroValueBudget: Infinity turns the check off; a bad value is a RangeError', () => {
+    // 1,500 values of 2,000 fields run out of the default budget (see above).
+    const bytes = stream(wideDef(2_000), ...Array.from({ length: 1_500 }, () => emptyValue));
+    expect(() => [...new GobDecoder(bytes)]).toThrow(/zero-value budget/);
+    expect([...new GobDecoder(bytes, { zeroValueBudget: Infinity })].length).toBe(1_500);
+    for (const bad of [-1, NaN, 1.5, -Infinity, '64' as unknown as number]) {
+      expect(() => new GobDecoder(bytes, { zeroValueBudget: bad })).toThrow(RangeError);
+    }
   });
 
   test('an incomplete value gives its spending back', () => {

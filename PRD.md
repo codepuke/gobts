@@ -506,6 +506,9 @@ export interface DecodeOptions {
   maxDepth?: number;
   /** Invalid UTF-8 in a string: 'strict' (default) throws GobDecodeError; 'replace' decodes U+FFFD. */
   stringErrors?: 'strict' | 'replace';
+  /** Zero-filled struct fields allowed per message-body byte, past a 1 Mi floor.
+   *  Default DEFAULT_ZERO_VALUE_BUDGET (64); 0 is the floor alone; Infinity is off. */
+  zeroValueBudget?: number;
 }
 ```
 
@@ -803,7 +806,7 @@ Using a scoped `GobReader` on the message slice gives us bounds-checking for fre
 3. Read and ignore the `uint byteCount`: it is advisory, and covers only the first chunk when a nested interface's definition splits the value.
 4. Decode the concrete value in place as a top-level value (struct deltas, or `0x00` then the value). The enclosing value then carries on wherever the reader is, possibly in a later message.
 
-**Hostile input:** type IDs are int32; field deltas are bounds-checked as bigints; counts never size an allocation (an element may not start at the end of a message); messages are capped at 1 GiB; nesting is capped at `maxDepth`, and an engine stack overflow is reported as `GobDecodeError`. Zero-filled struct fields are budgeted: each decoder starts with 1 Mi field slots, gains 64 per byte of every message it reads, and spends each struct value's declared field count; running out is a `GobDecodeError`, and the rollback after an incomplete value restores the budget. Each struct type's zero values are built once, as a template copied per value.
+**Hostile input:** type IDs are int32; field deltas are bounds-checked as bigints; counts never size an allocation (an element may not start at the end of a message); messages are capped at 1 GiB; nesting is capped at `maxDepth`, and an engine stack overflow is reported as `GobDecodeError`. Zero-filled struct fields are budgeted: each decoder starts with 1 Mi field slots, gains `DecodeOptions.zeroValueBudget` (default 64) per byte of every message body it reads, and spends each struct value's declared field count; running out is a `GobDecodeError` naming the option, and the rollback after an incomplete value restores the budget. `0` leaves the floor alone, `Infinity` skips the check (no arithmetic), and a negative, fractional or NaN rate is a `RangeError`. Each struct type's zero values are built once, as a template copied per value.
 
 ### Phase 4 — Encoder (`encoder.ts`)
 

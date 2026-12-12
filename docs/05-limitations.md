@@ -56,15 +56,19 @@ title: Limitations and Performance
   string lengths are never trusted to size an allocation: a hostile message
   fails on the bytes it actually has.
 - **Zero-filled struct fields are budgeted.** A decoded struct holds every
-  field its type declares, with a zero value for each one the wire omits, so a
-  hostile stream could define a type with 50,000 fields and follow it with
-  one-byte values. Each decoder therefore fills at most 1,048,576 field slots
-  plus 64 for every byte of every message it reads, and spends a struct's field
-  count on each struct value. Running out is a `GobDecodeError`. It is a
-  constant, not an option, and legitimate streams stay far inside it: a value's
-  bytes pay for its slots unless nearly all its fields are zero. The tight case
-  is a slice of wide, all-zero structs, such as several thousand 300-field
-  structs with every field zero.
+  field its type declares, with a zero value for each one the wire omits, and
+  gob omits zero fields, so a struct value can cost far more fields than bytes:
+  a stream could define a type with 50,000 fields and follow it with one-byte
+  values. Each decoder fills at most 1,048,576 fields plus 64 for every byte of
+  every message it reads (the bytes after each length prefix, type definitions
+  included), and spends a struct type's field count on each struct value.
+  Going past it is a `GobDecodeError`. A value's bytes pay for its fields
+  unless nearly all of them are zero, so the tight case is a slice of wide,
+  all-zero structs: Go's `make([]Wide300, 5156)`, a top-level slice of 300-field
+  structs (`F0` to `F299 int`), decodes, and 5,157 elements do not.
+  `DecodeOptions.zeroValueBudget` sets the per-byte rate (default
+  `DEFAULT_ZERO_VALUE_BUDGET`, 64); `0` leaves the 1,048,576 floor alone, and
+  `Infinity` turns the check off, for streams you trust.
 - **No async API.** Drive `decoder.feed()` from your own chunk loop for
   WebSocket or Node stream sources.
 

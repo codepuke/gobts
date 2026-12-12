@@ -39,7 +39,7 @@ export type {
 export { GobEncoder } from './encoder.ts';
 export type { EncodeOptions } from './encoder.ts';
 
-export { GobDecoder, DEFAULT_MAX_DEPTH, MAX_MESSAGE_SIZE } from './decoder.ts';
+export { GobDecoder, DEFAULT_MAX_DEPTH, DEFAULT_ZERO_VALUE_BUDGET, MAX_MESSAGE_SIZE } from './decoder.ts';
 export type { Codec, CodecMap, DecodeOptions } from './decoder.ts';
 
 export {

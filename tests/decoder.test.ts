@@ -22,10 +22,12 @@ function stripMeta(v: unknown): unknown {
 
 // Fixtures that produce GobEncoded (codec-dependent) — tested separately.
 // Fixtures that hold marshaler values (codec-dependent) or have their own
-// sidecar shape: tested in codecs.test.ts and marshalers.test.ts.
+// sidecar shape: tested in codecs.test.ts, marshalers.test.ts, recursive.test.ts
+// and robustness.test.ts.
 const GOB_ENCODED_FIXTURES = new Set([
   'scalar_time', 'scalar_uuid', 'struct_with_uuid', 'struct_event', 'time_edges', 'map_struct_key',
   'map_invalid_utf8', 'struct_recursive', 'map_nil_key', 'struct_slice_cycle',
+  'zero_value_budget_fits', 'zero_value_budget_exceeds',
 ]);
 
 // ---------------------------------------------------------------------------
