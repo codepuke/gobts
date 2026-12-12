@@ -3,6 +3,8 @@
   "version": "0.1.0",
   "description": "TypeScript port of Go's encoding/gob binary serialization format",
   "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "author": "Dan Wolf",
   "license": "MIT",
   "repository": {
