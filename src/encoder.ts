@@ -45,8 +45,10 @@ export class GobEncoder {
   private readonly _unnamed: WeakMap<Schema, string>;
   // Collection / marshaler signature → assigned type ID.
   private readonly _collectionRegistry: Map<string, number>;
-  // goName → schema, for interface concrete types.
-  private readonly _interfaceRegistry: Map<string, Schema>;
+  // Schema name (the Go type's unqualified name, as in GobObject.type) → the
+  // name the Go side registered the type under, and its schema, for structs in
+  // interface slots.
+  private readonly _interfaceRegistry: Map<string, { readonly goName: string; readonly schema: Schema }>;
   // Type IDs whose definitions are in the stream. A type is defined exactly
   // once per stream, wherever it is first needed: Go's decoder rejects a
   // second definition ("duplicate type received").
@@ -177,9 +179,15 @@ export class GobEncoder {
     throw new GobEncodeError(`encode: cannot encode value of type ${typeof value}`);
   }
 
-  /** Register a concrete type for interface{} fields. */
+  /**
+   * Register a struct type for interface slots: a `GobObject` whose `type` is
+   * `schema.name` and that carries no `goName` of its own is written under
+   * `goName`, the name the Go side registered the type under
+   * (`gob.Register(Point{})` in package main registers `"main.Point"`), and
+   * with `schema` if it has none.
+   */
   register(goName: string, schema: Schema): void {
-    this._interfaceRegistry.set(goName, schema);
+    this._interfaceRegistry.set(schema.name, { goName, schema });
   }
 
   /** Register a codec for a marshaler type. */
@@ -474,8 +482,8 @@ export class GobEncoder {
       return;
     }
 
-    // Find the concrete type: a GobInterface names it, a GobObject's type
-    // must be registered.
+    // Find the concrete type: a GobInterface names it; a GobObject carries
+    // its name and schema, or its type is registered.
     let goName: string;
     let ft: GobFieldType;
     let concrete: unknown;
@@ -498,11 +506,20 @@ export class GobEncoder {
         ft = ft.wire;
       }
     } else if (value instanceof GobObject) {
-      goName = value.type;
-      const schema = this._interfaceRegistry.get(goName);
+      // The object's own schema and name come first: a decoded struct carries
+      // both, and needs no registration. Then the registry, then the bare
+      // type name.
+      const registered = this._interfaceRegistry.get(value.type);
+      const schema = value.schema ?? registered?.schema;
       if (schema === undefined) {
         throw new GobEncodeError(
-          `interface field: no schema registered for "${goName}". Call encoder.register(goName, schema), or wrap the value in a GobInterface.`,
+          `interface field: GobObject "${value.type}" has no schema. Pass one to its constructor, call encoder.register(goName, schema) with a schema named "${value.type}", or wrap the value in a GobInterface.`,
+        );
+      }
+      goName = value.goName ?? registered?.goName ?? value.type;
+      if (goName === '') {
+        throw new GobEncodeError(
+          'interface field: a GobObject with no type name and no goName has no name to write (an empty name is a nil interface)',
         );
       }
       ft = schema;

@@ -130,11 +130,11 @@ export const BagSchema = new Schema('Bag', {
   ByName: MapOf(GOB_STRING, GOB_INTERFACE),
 });
 
-export const leaf = (X: bigint): GobObject => new GobObject('main.Leaf', { X });
-export const inner = (J: unknown): GobObject => new GobObject('main.Inner', { J });
-export const deep = (M: unknown): GobObject => new GobObject('main.Deep', { M });
+export const leaf = (X: bigint): GobObject => new GobObject('Leaf', { X });
+export const inner = (J: unknown): GobObject => new GobObject('Inner', { J });
+export const deep = (M: unknown): GobObject => new GobObject('Deep', { M });
 export const bag = (Items: unknown[], ByName: Map<string, unknown>): GobObject =>
-  new GobObject('main.Bag', { Items, ByName });
+  new GobObject('Bag', { Items, ByName });
 
 /** An encoder with the nested-interface concrete types registered under Go's names. */
 export function nestedEncoder(): GobEncoder {

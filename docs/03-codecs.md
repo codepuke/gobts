@@ -88,7 +88,8 @@ accepts, and throw on anything else. For bytes that are well formed but that
 ## Re-encoding decoded structs
 
 A decoded struct's `GobObject` carries a schema built from the stream's type
-definitions, with each marshaler field described as `Marshaler(name, kind)`.
-So `encoder.encode(obj)` writes it back with no setup. A field that decoded to a
-`GobEncoded` is written verbatim. A field a codec decoded (a `Date`, say) needs
-the same codec on the encoder.
+definitions, with each marshaler field described as `Marshaler(name, kind)`,
+and a struct from an interface field carries the name Go registered it under
+(`goName`). So `encoder.encode(obj)` writes it back with no setup. A field that
+decoded to a `GobEncoded` is written verbatim. A field a codec decoded (a
+`Date`, say) needs the same codec on the encoder.

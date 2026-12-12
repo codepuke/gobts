@@ -331,7 +331,7 @@ describe('GobEncoder.register() / registerCodec()', () => {
     const ContainerSchema = new Schema('Container', { Value: GOB_INTERFACE });
     const enc = new GobEncoder();
     enc.register('main.Point', PointSchema);
-    const point = new GobObject('main.Point', { X: 3n, Y: 4n });
+    const point = new GobObject('Point', { X: 3n, Y: 4n });
     enc.encode({ Value: point }, { schema: ContainerSchema });
     const dec = new GobDecoder(enc.bytes());
     const result = dec.decode() as GobObject;
@@ -388,7 +388,7 @@ describe('interface field encoding', () => {
   test('round-trips a struct in an interface field', () => {
     const enc = new GobEncoder();
     enc.register('main.Point', PointSchema);
-    const point = new GobObject('main.Point', { X: 10n, Y: 20n });
+    const point = new GobObject('Point', { X: 10n, Y: 20n });
     enc.encode({ Name: 'test', Value: point }, { schema: ContainerSchema });
     const dec = new GobDecoder(enc.bytes());
     const result = dec.decode() as GobObject;

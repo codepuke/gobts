@@ -334,7 +334,11 @@ export class GobDecoder {
     return this._pos < this._buf.length;
   }
 
-  /** Register a factory for a Go struct type name. */
+  /**
+   * Register a factory for a Go struct type: the name it was registered under
+   * in Go (`"main.Point"`, matched for a struct from an interface slot), or
+   * its unqualified name (`"Point"`, matched everywhere).
+   */
   register<T>(goTypeName: string, factory: (fields: Record<string, unknown>) => T): void {
     this._factory.set(goTypeName, factory as (f: Record<string, unknown>) => unknown);
   }
@@ -588,8 +592,9 @@ export class GobDecoder {
       return factory(fields);
     }
     // GobObject.type stays the unqualified wire name, matching the sister ports
-    // and the testdata sidecars.
-    return new GobObject(typeName, fields, this._schemas.thunk(typeId));
+    // and the testdata sidecars. A struct from an interface slot keeps the name
+    // its type was registered under, so it re-encodes under the same name.
+    return new GobObject(typeName, fields, this._schemas.thunk(typeId), qualifiedName);
   }
 
   // ---------------------------------------------------------------------------

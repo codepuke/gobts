@@ -10,19 +10,26 @@ direction by piping encoder output to a live Go decoder subprocess.
 
 ## interface{} fields
 
-Decoding an interface value needs no setup — the concrete value's type
-definition travels inline in the stream. Encoding one does, because the encoder
-has to know which schema and which Go name to write.
+Decoding an interface value needs no setup: the concrete value's type
+definition travels inline in the stream. Encoding one needs the name the Go
+side registered the type under. A struct decoded from an interface slot keeps
+that name as `GobObject.goName`, so it re-encodes as it is. For a struct of
+your own, `encoder.register(goName, schema)` supplies it for every `GobObject`
+whose `type` is the schema's name.
 
 :::examples interface-values
 
 Two details are easy to get wrong here:
 
-- The name the **encoder** writes is **package-qualified** (`"main.Point"`),
-  matching what the Go side passed to `gob.Register`. Codec type names, by
-  contrast, are unqualified. Go builds the qualified name from the full import
-  path, so a type outside `package main` is `"github.com/you/pkg.Point"` — not
-  `"pkg.Point"`.
+- The name the **encoder** writes must be the one Go registered:
+  `gob.Register(Point{})` in `package main` registers `"main.Point"`, and
+  `gob.Register(&Point{})` registers `"*main.Point"`. Go builds it from the
+  full import path, so a type outside `package main` is
+  `"github.com/you/pkg.Point"`, not `"pkg.Point"`. Codec type names, by
+  contrast, are unqualified. For a `GobObject` the encoder takes the object's
+  `goName`, then the name registered for its type, and last its bare type name
+  (`"Point"`), which a Go reader accepts only after
+  `gob.RegisterName("Point", Point{})`.
 - Every type is defined **once per stream**, where the stream first needs it.
   For a concrete type behind an interface, that is inside the interface value
   that first holds it. A second definition makes Go's decoder fail with
@@ -60,9 +67,9 @@ The name is Go's `reflect.Type.String()`:
 
 Go registers the basic types and slices of them on its own, but not maps or
 other composites: the Go reader must call `gob.Register(map[string]int{})`
-before it can decode one. The decoder hands interface values back unwrapped
-(`42n`, `['a', 'b']`), so re-encoding a decoded one takes a `GobInterface`
-again.
+before it can decode one. The decoder hands non-struct interface values back
+unwrapped (`42n`, `['a', 'b']`) and without their Go name, so re-encoding one
+takes a `GobInterface` again. A struct keeps its name as `goName`.
 
 A nil interface is `null` in both directions, map keys included: Go's
 `map[any]int{nil: 1, "a": 2}` decodes to a `Map` whose `get(null)` is `1n`, and
@@ -89,9 +96,10 @@ Go for three levels of nesting and for interfaces inside slices and maps.
 
 An interface value carries both names: the qualified one in the interface
 header, and the unqualified `CommonType.Name` in the inline type definition. The
-decoded `GobObject` reports the unqualified name, and an optional decode-side
-factory registered with `decoder.register()` matches on either — qualified
-first, unqualified as a fallback. Registering the unqualified name is the
+decoded `GobObject` reports the unqualified name as `type` and the registered
+one, verbatim, as `goName`. An optional decode-side factory registered with
+`decoder.register()` matches on either, qualified first and unqualified as a
+fallback. Registering the unqualified name is the
 portable choice, since it is also what the Python and C# ports key on.
 
 Decoding never *requires* any of this. The stream is self-describing; a factory

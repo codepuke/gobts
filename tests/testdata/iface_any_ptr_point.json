@@ -1,0 +1,12 @@
+{
+  "go_name": "*main.Point",
+  "type": "stream",
+  "values": [
+    [
+      {
+        "X": 3,
+        "Y": 4
+      }
+    ]
+  ]
+}

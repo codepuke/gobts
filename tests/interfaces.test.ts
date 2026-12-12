@@ -11,8 +11,9 @@
 // "field index 9 out of range for struct \"Outer\" (2 fields)".
 import { test, expect, describe } from 'bun:test';
 import { GobDecoder } from '../src/decoder.ts';
+import { GobEncoder } from '../src/encoder.ts';
 import { GobEncodeError } from '../src/errors.ts';
-import { GobObject } from '../src/types.ts';
+import { GobObject, Schema, GOB_INT, GOB_INTERFACE } from '../src/types.ts';
 import {
   loadTestdata, normalize, messageTypeIds,
   nestedEncoder, OuterSchema, leaf, inner, deep, bag,
@@ -122,5 +123,76 @@ describe('encoding nested interfaces', () => {
     // So it must be sent again with the next value that needs it.
     enc.encode({ I: inner(leaf(7n)), Tail: 'y' }, { schema: OuterSchema });
     expect(decodeAll(enc.bytes()).map(normalize)).toEqual([{ I: { J: { X: 7 } }, Tail: 'y' }]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Structs from interface slots keep the name Go registered (P5)
+//
+// Regression: a decoded struct kept only its unqualified type name, and the
+// encoder looked registrations up by GobObject.type while keying them by the
+// Go name, so register('main.Point', schema) never matched a decoded Point
+// and re-encoding a decoded []any{main.Point{...}} failed.
+// ---------------------------------------------------------------------------
+
+describe('structs from interface slots keep their Go name', () => {
+  const Point = new Schema('Point', { X: GOB_INT, Y: GOB_INT });
+  const Box = new Schema('Box', { V: GOB_INTERFACE });
+
+  /** The first element of the []any a fixture holds. */
+  const firstElement = (name: string): GobObject =>
+    new GobDecoder(loadTestdata(name).gobBytes).decode<GobObject[]>()[0]!;
+
+  /** The goName the decoder reads back for `v` encoded in an interface slot. */
+  function roundTripName(enc: GobEncoder, v: unknown): string | undefined {
+    enc.encode({ V: v }, { schema: Box });
+    return (new GobDecoder(enc.bytes()).decode<GobObject>().get('V') as GobObject).goName;
+  }
+
+  test('a struct from an interface slot carries the registered name, verbatim', () => {
+    const point = firstElement('iface_any_point');
+    expect(point.type).toBe('Point');
+    expect(point.goName).toBe('main.Point');
+    expect(firstElement('iface_any_ptr_point').goName).toBe('*main.Point');
+  });
+
+  test('a struct that did not come from an interface slot has no goName', () => {
+    const p = new GobDecoder(loadTestdata('struct_simple').gobBytes).decode<GobObject>();
+    expect(p.goName).toBeUndefined();
+    expect('goName' in p).toBe(false);
+  });
+
+  test('a decoded struct re-encodes into an interface slot with no registration', () => {
+    expect(roundTripName(new GobEncoder(), firstElement('iface_any_point'))).toBe('main.Point');
+  });
+
+  test('the name is the carried goName, then the registered one, then the type name', () => {
+    const registered = (): GobEncoder => {
+      const enc = new GobEncoder();
+      enc.register('other.Point', Point);
+      return enc;
+    };
+    expect(roundTripName(registered(), new GobObject('Point', { X: 1n }, Point, 'main.Point'))).toBe('main.Point');
+    expect(roundTripName(registered(), new GobObject('Point', { X: 1n }))).toBe('other.Point');
+    expect(roundTripName(new GobEncoder(), new GobObject('Point', { X: 1n }, Point))).toBe('Point');
+  });
+
+  test('register() is keyed by the schema name, and the object\'s own schema comes first', () => {
+    const enc = new GobEncoder();
+    enc.register('main.Point', Point);
+    // A GobObject named by the Go name is not the registered type.
+    expect(() => enc.encode({ V: new GobObject('main.Point', { X: 1n }) }, { schema: Box })).toThrow(GobEncodeError);
+    // The object's schema wins over the registered one.
+    const Wide = new Schema('Point', { X: GOB_INT, Y: GOB_INT, Z: GOB_INT });
+    enc.encode({ V: new GobObject('Point', { X: 1n, Z: 3n }, Wide) }, { schema: Box });
+    const v = new GobDecoder(enc.bytes()).decode<GobObject>().get('V') as GobObject;
+    expect(v.keys()).toEqual(['X', 'Y', 'Z']);
+    expect(v.goName).toBe('main.Point');
+  });
+
+  test('an unnamed GobObject with no goName is a GobEncodeError, not a nil interface', () => {
+    const Anon = new Schema('', { X: GOB_INT });
+    expect(() => new GobEncoder().encode({ V: new GobObject('', { X: 1n }, Anon) }, { schema: Box })).toThrow(GobEncodeError);
+    expect(roundTripName(new GobEncoder(), new GobObject('', { X: 1n }, Anon, 'main.Anon'))).toBe('main.Anon');
   });
 });

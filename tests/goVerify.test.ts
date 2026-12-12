@@ -20,6 +20,7 @@ const GOB_FLOAT = { kind: 'primitive' as const, typeId: 4 };
 const GOB_BOOL = { kind: 'primitive' as const, typeId: 1 };
 const GOB_STRING = { kind: 'primitive' as const, typeId: 6 };
 const GOB_BYTES = { kind: 'primitive' as const, typeId: 5 };
+const GOB_INTERFACE = { kind: 'primitive' as const, typeId: 8 };
 
 function encodeWith(fn: (enc: GobEncoder) => void): Uint8Array {
   const enc = new GobEncoder();
@@ -232,6 +233,27 @@ describe('go_verify: re-encoding decoded values', () => {
     }
   });
 
+  // P5: a struct from an interface slot keeps the name Go registered, and the
+  // encoder writes it with no registration.
+  maybeTest('[]any{main.Point{3, 4}}: decoded, re-encoded unregistered, and Go reads a main.Point', async () => {
+    const enc = new GobEncoder();
+    for (const v of new GobDecoder(loadTestdata('iface_any_point').gobBytes)) enc.encode(v, { elemType: GOB_INTERFACE });
+    expect(await runGoVerify('iface_types', enc.bytes())).toEqual([[{ type: 'main.Point', value: { X: 3, Y: 4 } }]]);
+  });
+
+  maybeTest('gob.Register(&Point{}): the name "*main.Point" is kept verbatim', async () => {
+    const enc = new GobEncoder();
+    for (const v of new GobDecoder(loadTestdata('iface_any_ptr_point').gobBytes)) enc.encode(v, { elemType: GOB_INTERFACE });
+    expect(await runGoVerify('iface_types_ptr', enc.bytes())).toEqual([[{ type: '*main.Point', value: { X: 3, Y: 4 } }]]);
+  });
+
+  maybeTest('Container{Value: main.Point}: a decoded struct with an interface field re-encodes with no setup', async () => {
+    const { gobBytes } = loadTestdata('interface_value');
+    const enc = new GobEncoder();
+    enc.encode(new GobDecoder(gobBytes).decode());
+    expect(await runGoVerify('interface_value', enc.bytes())).toEqual(await runGoVerify('interface_value', gobBytes));
+  });
+
   maybeTest('map[Key]string, whose struct key type has no name', async () => {
     const m = new GobDecoder(loadTestdata('map_struct_key').gobBytes).decode<Map<GobObject, string>>();
     const keySchema = [...m.keys()][0]!.schema!;
@@ -249,15 +271,14 @@ describe('go_verify: re-encoding decoded values', () => {
 // corrupted data"). Each stream below decodes with encoding/gob to the same
 // JSON as the Go-generated sidecar or the input values.
 describe('go_verify: interface values', () => {
-  const GOB_INTERFACE = { kind: 'primitive' as const, typeId: 8 };
 
   maybeTest('container_stream: same concrete type twice TS → Go', async () => {
     const PointSchema = new Schema('Point', { X: GOB_INT, Y: GOB_INT });
     const ContainerSchema = new Schema('Container', { Name: GOB_STRING, Value: GOB_INTERFACE });
     const enc = new GobEncoder();
     enc.register('main.Point', PointSchema);
-    enc.encode({ Name: 'a', Value: new GobObject('main.Point', { X: 1n, Y: 2n }) }, { schema: ContainerSchema });
-    enc.encode({ Name: 'b', Value: new GobObject('main.Point', { X: 3n, Y: 4n }) }, { schema: ContainerSchema });
+    enc.encode({ Name: 'a', Value: new GobObject('Point', { X: 1n, Y: 2n }) }, { schema: ContainerSchema });
+    enc.encode({ Name: 'b', Value: new GobObject('Point', { X: 3n, Y: 4n }) }, { schema: ContainerSchema });
     const result = await runGoVerify('container_stream', enc.bytes());
     expect(result).toEqual([
       { Name: 'a', Value: { X: 1, Y: 2 } },

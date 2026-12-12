@@ -372,6 +372,25 @@ func run(testName string, data []byte) {
 		}
 		writeOK(v)
 
+	// --- Slices of interfaces, with each element's Go type ---
+	// iface_types_ptr is the same, with *main.Point registered instead of
+	// main.Point (see main).
+	case "iface_types", "iface_types_ptr":
+		v, err := decodeAll[[]interface{}](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		out := [][]map[string]interface{}{}
+		for _, s := range v {
+			typed := []map[string]interface{}{}
+			for _, e := range s {
+				typed = append(typed, map[string]interface{}{"type": fmt.Sprintf("%T", e), "value": e})
+			}
+			out = append(out, typed)
+		}
+		writeOK(out)
+
 	// --- Multi-message stream ---
 	// Two Point values encoded with a shared Encoder (type def sent once).
 	case "multi_message":
@@ -501,8 +520,19 @@ func run(testName string, data []byte) {
 }
 
 func main() {
-	// Register concrete types that may appear inside interface{} fields.
-	gob.Register(Point{})
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "usage: go_verify <test_name>")
+		os.Exit(1)
+	}
+
+	// Register concrete types that may appear inside interface{} fields. A
+	// type registers under one name only: iface_types_ptr expects
+	// gob.Register(&Point{}), whose name is "*main.Point".
+	if os.Args[1] == "iface_types_ptr" {
+		gob.Register(&Point{})
+	} else {
+		gob.Register(Point{})
+	}
 	gob.Register(Leaf{})
 	gob.Register(Inner{})
 	gob.Register(Deep{})
@@ -511,11 +541,6 @@ func main() {
 	// nor slices of anything else.
 	gob.Register(map[string]int{})
 	gob.Register([]interface{}{})
-
-	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: go_verify <test_name>")
-		os.Exit(1)
-	}
 
 	data, err := io.ReadAll(os.Stdin)
 	if err != nil {

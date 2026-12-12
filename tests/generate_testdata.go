@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"time"
@@ -119,6 +120,12 @@ type W struct{ X S }
 type M = map[string]interface{}
 
 func main() {
+	// Run with -fresh, this program writes one stream to stdout (see genFresh).
+	if len(os.Args) == 3 && os.Args[1] == "-fresh" {
+		writeFresh(os.Args[2])
+		return
+	}
+
 	// Register concrete types that may appear inside interface{} fields.
 	gob.Register(Point{})
 	gob.Register(Leaf{})
@@ -538,7 +545,53 @@ func main() {
 		W{X: S{nil, S{nil}}},
 	})
 
+	// --- Structs from interface slots keep the name Go registered ---
+	// A []any holding a main.Point: decoded, re-encoded with no registration,
+	// and Go reads a main.Point back.
+	genStream(dir, "iface_any_point", []interface{}{
+		[]interface{}{Point{X: 3, Y: 4}},
+	})
+	// After gob.Register(&Point{}) the name is "*main.Point". A type
+	// registers under one name per process, so this stream comes from a
+	// fresh one.
+	genFresh(dir, "iface_any_ptr_point", "iface_any_ptr_point",
+		M{"type": "stream", "go_name": "*main.Point", "values": []interface{}{[]interface{}{M{"X": 3, "Y": 4}}}})
+
 	fmt.Println("Done generating test data.")
+}
+
+// genFresh writes a fixture whose stream a new process writes: this program,
+// run as "-fresh mode" (see writeFresh). gob registers names, assigns type
+// IDs and caches type names process-wide, so a stream that depends on them
+// comes from a process that has encoded nothing else.
+func genFresh(dir, name, mode string, sidecar interface{}) {
+	exe, err := os.Executable()
+	if err != nil {
+		log.Fatalf("%s: %v", name, err)
+	}
+	cmd := exec.Command(exe, "-fresh", mode)
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
+	if err != nil {
+		log.Fatalf("%s: -fresh %s: %v", name, mode, err)
+	}
+	writeFixture(dir, name, out, sidecar)
+}
+
+// writeFresh writes the stream for a -fresh mode to stdout.
+func writeFresh(mode string) {
+	var buf bytes.Buffer
+	enc := gob.NewEncoder(&buf)
+	switch mode {
+	case "iface_any_ptr_point":
+		gob.Register(&Point{})
+		must(enc.Encode([]interface{}{&Point{X: 3, Y: 4}}))
+	default:
+		log.Fatalf("unknown -fresh mode %q", mode)
+	}
+	if _, err := os.Stdout.Write(buf.Bytes()); err != nil {
+		log.Fatal(err)
+	}
 }
 
 // genStream encodes values with one shared encoder, checks that encoding/gob

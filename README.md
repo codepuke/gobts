@@ -301,6 +301,7 @@ Decoded structs without a registered factory are returned as `GobObject` instanc
 const obj = decode(bytes) as GobObject;
 
 obj.type          // Go type name, e.g. "Point"
+obj.goName        // "main.Point" for a struct from an interface slot, else undefined
 obj.schema        // Schema built from the wire type (on first read)
 obj.get('X')      // unknown
 obj.has('Y')      // boolean
@@ -359,12 +360,15 @@ matched by.
 > exact string, register the unqualified name instead.
 
 Note the asymmetry with the encoder: `encoder.register(goName, schema)` writes
-`goName` into the interface header, so it must be the **qualified** name that
-the Go decoder expects.
+`goName` into the interface header for every `GobObject` whose `type` is
+`schema.name`, so it must be the **qualified** name that the Go decoder expects
+(`"*main.Point"` after `gob.Register(&Point{})`). A decoded struct needs no
+registration: it carries the name it arrived under as `goName`, and the encoder
+writes that first, then the registered name, then the bare type name.
 
 ### Encoding any value into an interface: `GobInterface`
 
-A registered `GobObject` covers structs. For anything else (an int, a string, a slice, a map), and for a struct without registering it, wrap the value in a `GobInterface` with its Go name and gob type:
+A `GobObject` covers structs: a decoded one carries its `goName`, and one you build gets its name from `encoder.register(goName, schema)` or from the constructor (`new GobObject('Point', fields, PointSchema, 'main.Point')`). For anything else (an int, a string, a slice, a map), wrap the value in a `GobInterface` with its Go name and gob type:
 
 ```ts
 import { encode, GobInterface, Schema, SliceOf, MapOf, GOB_INT, GOB_STRING, GOB_INTERFACE } from 'gobts';
@@ -389,7 +393,7 @@ The name is Go's `reflect.Type.String()`:
 | `map[string]int` | `"map[string]int"` | `MapOf(GOB_STRING, GOB_INT)` |
 | `main.Point` | `"main.Point"` | `PointSchema` |
 
-Go registers the basic types and slices of them itself, but not maps or other composites: the Go side must call `gob.Register(map[string]int{})` before it can decode one. The decoder returns interface values unwrapped (`42n`, `['a', 'b']`), so re-encoding a decoded non-struct interface value takes a `GobInterface` again.
+Go registers the basic types and slices of them itself, but not maps or other composites: the Go side must call `gob.Register(map[string]int{})` before it can decode one. The decoder returns non-struct interface values unwrapped (`42n`, `['a', 'b']`) and without their Go name, so re-encoding one takes a `GobInterface` again.
 
 A nil interface is `null` both ways, map keys included: Go's `map[any]int{nil: 1, "a": 2}` decodes to a `Map` whose `get(null)` is `1n`, and a `null` key encodes as a nil interface.
 
@@ -620,7 +624,7 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&p)
 
 - **Integers default to `bigint`.** Convert with `Number(x)` when you know the value is safe (≤ `Number.MAX_SAFE_INTEGER`).
 - **`time.Time` loses offset and sub-millisecond precision** through `TimeCodec`. Decode without it (the `GobEncoded` keeps every bit) or register a custom codec for nanosecond or offset fidelity.
-- **`interface{}` encoding needs the Go type's name.** Register a struct's schema (`encoder.register(goName, schema)`) with the fully-qualified Go name, or wrap any value in a `GobInterface(goName, type, value)`. Decoding is always self-describing and requires no registration; registering a decode-side factory is optional, and accepts either the qualified or the unqualified name. Decoded interface values come back unwrapped, so re-encoding a non-struct one takes a `GobInterface`.
+- **`interface{}` encoding needs the Go type's name.** Register a struct's schema (`encoder.register(goName, schema)`) with the fully-qualified Go name, or wrap any value in a `GobInterface(goName, type, value)`. Decoding is always self-describing and requires no registration; registering a decode-side factory is optional, and accepts either the qualified or the unqualified name. A decoded struct keeps the name as `goName` and re-encodes as it is; other interface values come back unwrapped, so re-encoding one takes a `GobInterface`.
 - **No async API in v1.** Use `decoder.feed()` inside a chunk loop for streaming over WebSockets or Node streams.
 - **Array length not preserved.** `[3]int` decodes to `bigint[]` of length 3; re-encode with `ArrayOf(GOB_INT, 3)` to restore wire fidelity.
 - **Map ordering is non-deterministic** in Go. Byte-level comparison of map-containing gob streams is unreliable — decode and compare structurally.

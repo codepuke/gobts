@@ -194,19 +194,36 @@ export class Schema<out F extends FieldMap = FieldMap> {
 // ---------------------------------------------------------------------------
 
 export class GobObject {
+  /** The Go type name from the wire, unqualified (`"Point"`); empty when Go sent none. */
   readonly type: string;
   readonly fields: Readonly<Record<string, unknown>>;
+  /**
+   * For a struct that arrived in an interface slot, the name its Go type was
+   * registered under, verbatim (`"main.Point"`, or `"*main.Point"` after
+   * `gob.Register(&Point{})`). The encoder writes it when the object goes
+   * into an interface slot again, so a decoded value re-encodes as it came.
+   * Absent (not even an own property) for any other struct.
+   */
+  declare readonly goName?: string;
   #schema: Schema | (() => Schema | undefined) | undefined;
 
   /**
    * `schema` describes the struct to the encoder, so the object can be
    * re-encoded as it is. The decoder passes a function, which builds the
    * schema from the stream's type definitions the first time it is read.
+   * `goName` is the name to write for the object in an interface slot, as
+   * the Go side registered its type.
    */
-  constructor(type: string, fields: Record<string, unknown>, schema?: Schema | (() => Schema | undefined)) {
+  constructor(
+    type: string,
+    fields: Record<string, unknown>,
+    schema?: Schema | (() => Schema | undefined),
+    goName?: string,
+  ) {
     this.type = type;
     this.fields = fields;
     this.#schema = schema;
+    if (goName !== undefined) this.goName = goName;
   }
 
   /**
@@ -269,9 +286,11 @@ export class GobObject {
  *
  * Encoded on its own, it is a top-level interface value, as Go's
  * `enc.Encode(&x)` writes for `x` of type `any`. A struct in an interface
- * field can still be a `GobObject` whose type is registered with the
- * encoder. The decoder returns interface values unwrapped, so re-encoding a
- * decoded non-struct interface value takes a `GobInterface`.
+ * field can also be a `GobObject`, written under its `goName` or the name
+ * its type is registered under with the encoder. The decoder returns
+ * interface values unwrapped, structs as a `GobObject` that keeps the name,
+ * so only re-encoding a decoded non-struct interface value takes a
+ * `GobInterface`.
  */
 export class GobInterface {
   readonly goName: string;

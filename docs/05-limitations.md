@@ -14,8 +14,9 @@ title: Limitations and Performance
   a custom codec for nanosecond or offset fidelity.
 - **Encoding `interface{}` needs the Go type's name.** Register a struct's
   schema, or wrap any value in a `GobInterface`. Decoding never does, since the
-  stream is self-describing, and it returns interface values unwrapped, so
-  re-encoding a decoded non-struct interface value takes a `GobInterface`.
+  stream is self-describing. A decoded struct keeps the name as `goName` and
+  re-encodes as it is, but other interface values come back unwrapped and
+  without it, so re-encoding one takes a `GobInterface`.
 - **Strings must be valid UTF-8 to decode.** A Go `string` may hold any bytes;
   the decoder throws `GobDecodeError` on one that is not UTF-8, unless
   `DecodeOptions.stringErrors` is `'replace'`, which decodes invalid sequences

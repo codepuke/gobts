@@ -329,15 +329,28 @@ Small and immutable. Not `frozen` at runtime (cost) but API-surface immutable.
  * metadata accessed via getters.
  */
 export class GobObject {
-  constructor(type: string, fields: Record<string, unknown>, schema?: Schema | (() => Schema));
+  constructor(
+    type: string,
+    fields: Record<string, unknown>,
+    schema?: Schema | (() => Schema | undefined),
+    goName?: string,
+  );
 
   /** Go type name from the wire's type definition (e.g., "Point"; "" when Go sent none). */
   readonly type: string;
   /**
+   * For a struct that arrived in an interface slot, the name from the
+   * interface header, verbatim ("main.Point", "*main.Point"). The encoder
+   * writes it when the object goes into an interface slot. Absent otherwise.
+   */
+  readonly goName?: string;
+  /**
    * Full field schema — enables re-encoding without additional setup. For a
    * decoded struct the decoder passes a function, and the schema is built from
    * the wire type the first time it is read (marshaler fields become
-   * `Marshaler(name, kind)`), then cached per type ID.
+   * `Marshaler(name, kind)`), then cached per type ID. Undefined for a type
+   * holding one that contains itself through slices, arrays or maps alone
+   * (`type S []S`), which no Schema describes.
    */
   get schema(): Schema | undefined;
   /** Plain object of field values. Readonly. */
@@ -394,7 +407,7 @@ export class GobInterface {
 }
 ```
 
-The encoder writes the name, sends the definitions the type needs (inside the value, as Go does), then the concrete value: a struct's fields directly, anything else as a singleton (a zero delta, then the value, sent even when zero). A `GobObject` whose type is registered with `encoder.register()` still works for structs. Go pre-registers the basic types and slices of them, not maps: a Go reader must `gob.Register(map[string]int{})`. The decoder returns interface values unwrapped.
+The encoder writes the name, sends the definitions the type needs (inside the value, as Go does), then the concrete value: a struct's fields directly, anything else as a singleton (a zero delta, then the value, sent even when zero). A `GobObject` works for structs too: the encoder writes its `goName`, else the name its type (`schema.name`) is registered under with `encoder.register()`, else its bare type name, and uses its own schema, else the registered one. Go pre-registers the basic types and slices of them, not maps: a Go reader must `gob.Register(map[string]int{})`. The decoder returns interface values unwrapped; a struct's `GobObject` keeps the name as `goName`.
 
 ### Type Inference: `InferSchema<S>`
 
@@ -507,8 +520,9 @@ export class GobEncoder {
   /** Append the value's message(s) to the internal buffer. */
   encode<T>(value: T, options?: EncodeOptions): void;
 
-  /** Register a concrete type for interface{} fields.
-   *  goName is the fully-qualified Go name (e.g., "main.Point"). */
+  /** Register a struct type for interface{} fields, keyed by schema.name:
+   *  a GobObject of that type without a goName of its own is written under
+   *  goName, the name the Go side registered (e.g., "main.Point"). */
   register(goName: string, schema: Schema): void;
 
   /** Register a codec for a BinaryMarshaler / GobEncoder / TextMarshaler type.
@@ -797,7 +811,7 @@ Using a scoped `GobReader` on the message slice gives us bounds-checking for fre
 
 - `Map<string, number>` — schema name → type ID.
 - `Map<string, number>` — collection signature → type ID, keyed by a canonical string form of the collection structure (e.g., `"slice:2"` for `[]int`, `"map:6:2"` for `map[string]int`).
-- `Map<string, { goName: string; schema: Schema }>` — interface concrete-type registry.
+- `Map<string, { goName: string; schema: Schema }>` — interface concrete-type registry, keyed by schema name (which is `GobObject.type`).
 - `nextId = FIRST_USER_ID` (65).
 
 **Message emission:** build each message's payload into a `GobWriter`, then prefix `uint length`. This avoids pre-computing the length.
@@ -1089,7 +1103,7 @@ Benchmarks run on every release candidate. Results are committed under `bench/re
 
 ## Limitations
 
-- **`interface{}` encoding requires type registration.** For Go→TS decoding, no registration needed (the gob stream is self-describing). For TS→TS or TS→Go encoding of interface fields, call `encoder.register(goName, schema)`.
+- **`interface{}` encoding needs the Go name.** For Go→TS decoding, no registration needed (the gob stream is self-describing), and a decoded struct keeps the name as `GobObject.goName`, so it re-encodes as it is. To put a struct of your own in an interface field, call `encoder.register(goName, schema)` or pass `goName` to the `GobObject`; for any other value, use `GobInterface`.
 - **No pointer types.** Go pointers are transparent in gob; gobts does not model them.
 - **No channel, function, or unexported fields.** Go's `encoding/gob` rejects these; gobts follows suit.
 - **Array length not preserved on decoded values.** Go `[3]int` decodes to `bigint[]` of length 3; the fixed-length annotation is lost (re-encoding with `ArrayOf(elem, 3)` restores wire fidelity).

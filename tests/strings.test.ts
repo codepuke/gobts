@@ -50,7 +50,7 @@ describe('strings that are not valid UTF-8', () => {
     const Box = new Schema('Box', { V: GOB_INTERFACE });
     const enc = new GobEncoder();
     enc.register('Ab', P);
-    enc.encode({ V: new GobObject('Ab', { X: 1n }) }, { schema: Box });
+    enc.encode({ V: new GobObject('P', { X: 1n }) }, { schema: Box });
     const bytes = enc.bytes();
     // Patch the registered name's two bytes to invalid UTF-8.
     const at = bytes.findIndex((b, i) => b === 0x41 && bytes[i + 1] === 0x62);
