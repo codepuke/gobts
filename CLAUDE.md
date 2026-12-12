@@ -90,7 +90,7 @@ These are non-negotiable. If a change seems to require violating one, stop and a
 Bugs here are silent and expensive. Every change that touches encoding or decoding needs to keep these in mind:
 
 - **First field delta is 1, not 0.** Field indices start at -1. Delta=0 is the struct terminator.
-- **Collection types have empty `CommonType.Name`.** Field `Id` arrives with delta=2 (skipping the omitted `Name`).
+- **Unnamed collection types have empty `CommonType.Name`.** Field `Id` arrives with delta=2 (skipping the omitted `Name`). Go names a named one (`type S []S` carries `"S"`); the decoder must read either.
 - **Zero-valued fields are omitted on the wire** and pre-populated with zero values on decode.
 - **Floats are byte-reversed IEEE 754** then encoded as unsigned int. This is for trailing-zero compression.
 - **Top-level non-struct values are singleton-wrapped:** `0x00 value`. The `0x00` precedes the value.

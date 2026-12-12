@@ -2,7 +2,9 @@
 
 TypeScript port of Go's [`encoding/gob`](https://pkg.go.dev/encoding/gob) binary serialization format. Sister library to `pygob` (Python) and `gobdotnet` (C#).
 
-Full wire-format compatibility: byte streams produced by Go's encoder decode correctly in TypeScript, and byte streams produced by gobts decode correctly in Go.
+It interoperates both ways, within the [limits](#limits) below: streams Go's encoder writes decode in TypeScript, and streams gobts writes decode in Go. Every value it writes is checked by decoding it in Go.
+
+To look inside a gob stream without knowing its types, use [gobspect](https://github.com/codepuke/gobspect) and its `gq` command line tool. gobspect's [wire format reference](https://github.com/codepuke/gobspect/blob/main/docs/03-wire-format.md) describes the bytes. The docs pages for this library start at [docs/00-overview.md](docs/00-overview.md).
 
 **Runtimes:** Node.js 20+, Bun 1.1+, modern browsers (no Node-specific APIs used). Zero runtime dependencies.
 
@@ -22,9 +24,10 @@ Full wire-format compatibility: byte streams produced by Go's encoder decode cor
 - [Errors](#errors)
 - [SemanticType](#semantictype)
 - [Schema evolution](#schema-evolution)
-- [Go–TypeScript interchange examples](#gotypeScript-interchange-examples)
+- [Go and TypeScript interchange examples](#go-and-typescript-interchange-examples)
 - [Wire format compatibility notes](#wire-format-compatibility-notes)
 - [Limitations](#limitations)
+- [Limits](#limits)
 - [Performance](#performance)
 - [Development](#development)
 - [Sister libraries](#sister-libraries)
@@ -53,7 +56,7 @@ Do not `npm install gobts`: a package of that name on the registry, if there is 
 ## Quick start
 
 ```ts
-import { encode, decode, Schema, GOB_INT, GOB_STRING } from 'gobts';
+import { encode, decode, Schema, GobObject, GOB_INT } from 'gobts';
 
 // Define a schema that matches your Go struct:
 //   type Point struct { X, Y int }
@@ -66,9 +69,9 @@ const PointSchema = new Schema('Point', {
 const bytes = encode({ X: 3n, Y: -7n }, { schema: PointSchema });
 
 // Decode
-const obj = decode(bytes);     // returns GobObject
-obj.get('X');                  // 3n (bigint)
-obj.get('Y');                  // -7n
+const obj = decode<GobObject>(bytes);  // a struct decodes to a GobObject
+obj.get('X');                          // 3n (bigint)
+obj.get('Y');                          // -7n
 ```
 
 > **Note on integers:** Go's `int` is 64-bit. gobts decodes all gob integers as `bigint` to avoid silent precision loss above `Number.MAX_SAFE_INTEGER`. Convert with `Number(x)` when you know the value is safe.
@@ -111,7 +114,7 @@ const PointSchema = new Schema('Point', {
   Y: GOB_INT,
 });
 
-// Nested struct — Schema is itself a valid field type
+// Nested struct: a Schema is itself a valid field type
 const PersonSchema = new Schema('Person', {
   Name:   GOB_STRING,
   Age:    GOB_INT,
@@ -175,7 +178,7 @@ encode({ V: 1n, Next: { V: 2n, Next: null } }, { schema: NodeSchema });
 
 ## Type inference
 
-`InferSchema<S>` derives the TypeScript type from a `Schema` at compile time — no decorators, no code generation, no build step.
+`InferSchema<S>` derives the TypeScript type from a `Schema` at compile time, with no decorators, no code generation and no build step.
 
 ```ts
 import { Schema, GOB_INT, GOB_STRING, SliceOf, type InferSchema } from 'gobts';
@@ -240,7 +243,7 @@ const chunk2 = enc.bytes();   // value message only (type def already sent)
 enc.reset();
 ```
 
-`bytes()` returns accumulated bytes and clears the internal buffer. Type-definition state is preserved across calls — the same schema is never emitted twice in a session.
+`bytes()` returns accumulated bytes and clears the internal buffer. Type-definition state is preserved across calls, so the same schema is never emitted twice in a session.
 
 ---
 
@@ -249,13 +252,15 @@ enc.reset();
 ### One-shot
 
 ```ts
-import { decode } from 'gobts';
+import { decode, GobObject } from 'gobts';
 
-const obj = decode(bytes);           // returns GobObject for unknown structs
-obj.get('X');                        // unknown → cast or check
+const obj = decode<GobObject>(bytes);  // a struct decodes to a GobObject
+obj.get('X');                          // unknown: cast or check
 obj.has('Y');
-for (const [key, val] of obj) { ... }
+for (const [key, val] of obj) console.log(key, val);
 ```
+
+`decode<T>()` is an unchecked cast, like `as T`: it does not check the value.
 
 ### Streaming
 
@@ -298,7 +303,7 @@ const value = decode(bytes, { stringErrors: 'replace' });
 Decoded structs without a registered factory are returned as `GobObject` instances.
 
 ```ts
-const obj = decode(bytes) as GobObject;
+const obj = decode<GobObject>(bytes);
 
 obj.type          // Go type name, e.g. "Point"
 obj.goName        // "main.Point" for a struct from an interface slot, else undefined
@@ -309,15 +314,15 @@ obj.keys()        // string[]
 obj.values()      // unknown[]
 obj.entries()     // [string, unknown][]
 
-for (const [key, value] of obj) { ... }
+for (const [key, value] of obj) console.log(key, value);
 
 // Re-encode a GobObject without extra setup
-enc.encode(obj);
+new GobEncoder().encode(obj);
 ```
 
 The schema describes each marshaler field as `Marshaler(name, kind)`. A field that decoded to a `GobEncoded` re-encodes verbatim; one a codec decoded (a `Date`) needs the same codec on the encoder.
 
-`GobObject` does not support bracket-notation access (`obj['X']`) — that would require a `Proxy`, which has measurable performance cost.
+`GobObject` does not support bracket-notation access (`obj['X']`): that would require a `Proxy`, which has measurable performance cost.
 
 ---
 
@@ -345,10 +350,10 @@ An interface value carries **two** names on the wire, and `register` accepts eit
 
 | Name | Where it comes from | Example |
 |------|---------------------|---------|
-| Qualified | The interface header — whatever was passed to `gob.Register` on the Go side | `"main.Point"` |
+| Qualified | The interface header: whatever was passed to `gob.Register` on the Go side | `"main.Point"` |
 | Unqualified | The inline type definition's `CommonType.Name` | `"Point"` |
 
-The qualified name is tried first, so it wins when both are registered — use it
+The qualified name is tried first, so it wins when both are registered. Use it
 to disambiguate same-named types from different packages. The unqualified name
 is the portable choice: it is what `pygob` and `gobdotnet` key their decode-side
 registries on, and it is also the name a **top-level** (non-interface) struct is
@@ -425,7 +430,7 @@ const uuid = decode(bytes, { codecs: DEFAULT_CODECS }) as string;
 
 ### TimeCodec precision
 
-`Date` has millisecond precision; Go stores nanoseconds. Sub-millisecond values are **truncated** on both encode and decode. The timezone offset and IANA zone name are also lost — `Date` stores only UTC milliseconds. The encoded value always carries the UTC sentinel.
+`Date` has millisecond precision; Go stores nanoseconds. Sub-millisecond values are **truncated** on both encode and decode. The timezone offset and IANA zone name are also lost, since `Date` stores only UTC milliseconds. The encoded value always carries the UTC sentinel.
 
 `TimeCodec` accepts exactly what Go's `Time.UnmarshalBinary` accepts: version 1 at 15 bytes, and version 2 at 16 bytes (Go writes it when the zone offset has seconds, as local mean time does). Anything else is a `GobDecodeError`. A well-formed time a `Date` cannot hold (beyond about ±275,000 years from 1970) decodes to a `GobEncoded`, never an Invalid Date.
 
@@ -443,7 +448,24 @@ const NanoTimeCodec: Codec<{ seconds: bigint; nanos: number }> = {
 
 ### UuidCodec compatibility
 
-`UuidCodec` is compatible with `github.com/google/uuid`, `github.com/gofrs/uuid`, and `github.com/satori/go.uuid` — all produce the same 16-byte RFC 4122 wire format.
+`UuidCodec` is compatible with `github.com/google/uuid`, `github.com/gofrs/uuid`, and `github.com/satori/go.uuid`, which all produce the same 16-byte RFC 4122 wire format.
+
+### Values that arrive without a name
+
+Codecs are looked up by type name, and Go does not always send one: there is none for a value reached through a pointer (a `*time.Time` field, or `enc.Encode(&t)`), a map key or value, an array element, or an element of a slice of pointers, and once a process has sent a type unnamed it sends it unnamed everywhere. Such a value stays a `GobEncoded` whose `typeName` is `''`, with no error. The bytes are the same, so decode it with the codec yourself when you know what it is:
+
+```ts
+import { decode, GobEncoded, GobObject } from 'gobts';
+import { TimeCodec } from 'gobts/codecs/time';
+
+// Go: type Event struct { P *time.Time; A time.Time }
+const event = decode<GobObject>(bytes);
+const at = event.get('A');
+const when = at instanceof GobEncoded && at.kind === 'gob' ? TimeCodec.decode(at.data) : at;
+// A Date, or KEEP_ENCODED for a time no Date can hold.
+```
+
+gobspect's [opaque types reference](https://github.com/codepuke/gobspect/blob/main/docs/02-opaque-types.md) explains when Go sends a type name.
 
 ---
 
@@ -480,7 +502,7 @@ A marshaler value with no codec decodes to a `GobEncoded`: `typeName` (unqualifi
 
 ```ts
 import {
-  GobDecodeError, GobEncodeError, EndOfStreamError, UnexpectedEndOfStreamError,
+  decode, encode, GobDecodeError, GobEncodeError, EndOfStreamError, UnexpectedEndOfStreamError,
 } from 'gobts';
 
 try {
@@ -488,17 +510,17 @@ try {
 } catch (e) {
   if (e instanceof EndOfStreamError)           { /* clean end, between values */ }
   if (e instanceof UnexpectedEndOfStreamError) { /* ended partway through a value */ }
-  if (e instanceof GobDecodeError)             { /* malformed wire data (includes the above) */ }
+  if (e instanceof GobDecodeError)             { /* malformed wire data, a limit, or the above partial value */ }
 }
 
 try {
-  encode(tooBigBigInt);
+  encode(2n ** 64n);
 } catch (e) {
   if (e instanceof GobEncodeError) { /* out-of-range value or schema error */ }
 }
 ```
 
-All error classes extend `GobError extends Error`.
+All the library's error classes extend `GobError extends Error`. `EndOfStreamError` is a `GobError` but not a `GobDecodeError`; `UnexpectedEndOfStreamError` is a `GobDecodeError`. A `DecodeOptions` value out of range throws `RangeError`. gobts does not check values against schemas, so a value that does not fit its field type (a string in a `GOB_INT` field) fails with JavaScript's own `TypeError` or `RangeError`.
 
 ---
 
@@ -507,7 +529,7 @@ All error classes extend `GobError extends Error`.
 Map a named Go type (e.g., `type Status string`) to a TypeScript type:
 
 ```ts
-import { SemanticType, GOB_STRING } from 'gobts';
+import { Schema, SemanticType, GOB_STRING } from 'gobts';
 
 type Status = 'active' | 'inactive';
 
@@ -528,15 +550,15 @@ const UserSchema = new Schema('User', {
 
 ## Schema evolution
 
-Adding or removing fields is safe — this is a guarantee of the gob wire format that gobts inherits:
+Adding or removing fields is safe. This is a guarantee of the gob wire format that gobts inherits:
 
 - **Fields present in Go, absent in TS schema:** decoded and ignored.
 - **Fields absent in Go, present in TS schema:** filled with zero values.
-- **Field types must not change** within a stream — gob has no field-level type negotiation.
+- **Field types must not change** within a stream: gob has no field-level type negotiation.
 
 ---
 
-## Go–TypeScript interchange examples
+## Go and TypeScript interchange examples
 
 These patterns are validated by the project's cross-validation test suite, which encodes values in TypeScript and pipes the bytes to a live Go decoder.
 
@@ -553,7 +575,7 @@ enc.Encode(Point{22, 33})
 
 ```ts
 // TypeScript
-const obj = decode(gobBytes) as GobObject;
+const obj = decode<GobObject>(gobBytes);
 console.log(obj.get('X')); // 22n
 console.log(obj.get('Y')); // 33n
 console.log(obj.type);     // "Point"
@@ -604,9 +626,9 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&p)
 
 ## Wire format compatibility notes
 
-- **User type IDs start at 65.** Go's global type registry accumulates IDs across encoder instances within a process. A fresh gobts encoder always starts at 65, but a Go encoder in a long-running process may have already assigned 65–N to earlier types. Consequence: **byte-level comparison against Go-generated `.gob` files is reliable only for scalars** (which carry no user type IDs). For structs, slices of structs, and maps: decode both sides and compare values structurally. The `go_verify` test helper does this correctly.
+- **User type IDs differ from Go's.** A fresh gobts encoder numbers user types from 65. Go numbers them from 64 in a fresh process, and its type registry is process-wide, so a Go program that has already encoded other types uses higher IDs. IDs are per-stream labels, so all of these are correct, but **byte-level comparison against Go-generated `.gob` files is reliable only for scalars** (which carry no user type IDs). For structs, slices of structs, and maps: decode both sides and compare values structurally. The `go_verify` test helper does this.
 
-- **Go map iteration is non-deterministic.** Never byte-compare map-containing gob output between runs or processes — the key-value order varies. Decode and compare structurally.
+- **Go map iteration is non-deterministic.** Never byte-compare map-containing gob output between runs or processes: the key-value order varies. Decode and compare structurally.
 
 - **Zero-valued fields are omitted on the wire.** The decoder pre-populates all fields with zero values before the delta loop, so missing fields arrive as their Go zero value (`0n`, `false`, `""`, etc.).
 
@@ -614,7 +636,7 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&p)
 
 - **Nested struct fields are unwrapped.** A nested struct value is raw delta-encoded bytes with no type def and no byte-count prefix.
 
-- **Collection wire types use an empty `CommonType.Name`.** The `Id` field arrives with delta=2, skipping the absent `Name`. This is the most common source of off-by-one delta bugs.
+- **Unnamed collection wire types use an empty `CommonType.Name`.** For `[]int` or `map[string]int` the `Id` field arrives with delta=2, skipping the absent `Name`; a named type such as `type IDs []int` carries its name. This is the most common source of off-by-one delta bugs.
 
 - **An interface value can span messages.** When an interface holds a concrete type the stream has not defined yet, Go writes the definition in the middle of the value. At the top level that ends the message and the value continues in the next one; inside another interface's value it becomes a delimited chunk of that value, so the interface's byte count covers only the first chunk. gobts reads and writes this layout as Go does, and defines each type once per stream.
 
@@ -625,37 +647,52 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&p)
 - **Integers default to `bigint`.** Convert with `Number(x)` when you know the value is safe (≤ `Number.MAX_SAFE_INTEGER`).
 - **`time.Time` loses offset and sub-millisecond precision** through `TimeCodec`. Decode without it (the `GobEncoded` keeps every bit) or register a custom codec for nanosecond or offset fidelity.
 - **`interface{}` encoding needs the Go type's name.** Register a struct's schema (`encoder.register(goName, schema)`) with the fully-qualified Go name, or wrap any value in a `GobInterface(goName, type, value)`. Decoding is always self-describing and requires no registration; registering a decode-side factory is optional, and accepts either the qualified or the unqualified name. A decoded struct keeps the name as `goName` and re-encodes as it is; other interface values come back unwrapped, so re-encoding one takes a `GobInterface`.
-- **No async API in v1.** Use `decoder.feed()` inside a chunk loop for streaming over WebSockets or Node streams.
+- **No async API.** Use `decoder.feed()` inside a chunk loop for streaming over WebSockets or Node streams.
 - **Array length not preserved.** `[3]int` decodes to `bigint[]` of length 3; re-encode with `ArrayOf(GOB_INT, 3)` to restore wire fidelity.
-- **Map ordering is non-deterministic** in Go. Byte-level comparison of map-containing gob streams is unreliable — decode and compare structurally.
+- **Map ordering is non-deterministic** in Go. Byte-level comparison of map-containing gob streams is unreliable: decode and compare structurally.
 - **Distinct Go map keys can collapse.** A decoded `Map` compares keys with SameValueZero, so keys Go keeps apart but JavaScript sees as equal become one entry, the last one read winning: `int(1)`, `int64(1)` and `uint(1)` in a `map[any]T` all decode to `1n`, every NaN key in a `map[float64]T` decodes to the same `NaN`, and with `stringErrors: 'replace'` invalid UTF-8 keys can decode to the same string. Struct and array keys decode to fresh objects and never collapse, but `get()` cannot find them by value: iterate instead.
-- **Decoded nesting is capped** at `DecodeOptions.maxDepth` levels (default `DEFAULT_MAX_DEPTH` = 1,000); deeper values throw `GobDecodeError`. A self-referential Go type lets a hostile stream nest one level per byte. Node's default stack holds about 1,500 levels of the deepest shape, so raise the limit only with a bigger stack.
-- **Messages are capped at 1 GiB** (`MAX_MESSAGE_SIZE`). Counts and lengths from the wire never size an allocation on their own.
-- **Zero-filled struct fields are budgeted.** Every decoded struct holds all its declared fields, and gob omits zero ones, so a wide definition followed by one-byte values could fill thousands of fields per byte. Each decoder fills at most 1,048,576 fields plus 64 per byte of every message body it reads, spending a struct type's field count on each struct value; going past it is a `GobDecodeError`. Only slices of wide, nearly all-zero structs come near it: a top-level slice of 5,156 all-zero 300-field structs decodes, and 5,157 do not. `DecodeOptions.zeroValueBudget` sets the per-byte rate (default 64); `0` leaves the floor alone, and `Infinity` turns the check off.
-- **`bigint` values outside `[-(2^63), 2^63-1]` throw `GobEncodeError`** — no silent truncation.
+- **Codecs match by type name, and Go does not always send one.** A `time.Time` behind a pointer, in a map or in an array, among others, stays a `GobEncoded`; see [Values that arrive without a name](#values-that-arrive-without-a-name).
+- **Recursive types need an explicit TypeScript type** (see [Recursive types](docs/02-schemas.md#recursive-types)). A type that contains itself through slices, arrays or maps alone (`type S []S`) decodes, but no `Schema` describes it: a decoded struct holding one has an undefined `schema`, and encoding it is a `GobEncodeError`.
+- **`bigint` values outside `[-(2^63), 2^63-1]` throw `GobEncodeError`**, with no silent truncation.
 - **Strings must be valid UTF-8 to decode** unless `DecodeOptions.stringErrors` is `'replace'`. Encoding a JavaScript string with a lone UTF-16 surrogate writes U+FFFD in its place, as `TextEncoder` does.
 - **`SemanticType` conversion is encode-side only.** The decoder has no schema to infer the semantic type from; it returns the underlying wire primitive (`bigint`, `number`, `string`, etc.). Apply your conversion after decoding.
+
+## Limits
+
+Decoding untrusted bytes is safe and bounded: a stream past any of these limits is a `GobDecodeError`. pygob and gobdotnet enforce the same limits.
+
+| Limit | gobts | Option |
+|---|---|---|
+| Message size | A body of 1 GiB or more (`MAX_MESSAGE_SIZE`) is refused before any of it is buffered. Go's own cap is 8 GiB on 64-bit platforms (1 GiB on 32-bit). | none |
+| Nesting depth | 1,000 levels (`DEFAULT_MAX_DEPTH`) | `maxDepth` |
+| Zero-value budget | 1 Mi (1,048,576) struct fields, plus 64 per byte of message body | `zeroValueBudget` |
+| Interface type name | 1,024 bytes, as in Go | none |
+| Type IDs | Go's `int32` range; a stream defines its own types from 64 up, each once, as Go does | none |
+| Counts and lengths | Checked against the bytes present, never allocated ahead; an array's count must equal its type's length | none |
+| Strings | Valid UTF-8 | `stringErrors` |
+
+A self-referential Go type lets a stream nest one level per byte; Node's default stack holds about 1,500 levels of the deepest shape, so raise `maxDepth` only with a bigger stack. Gob omits zero fields, so a struct value can cost far more fields than bytes; the zero-value budget allows a top-level slice of 5,156 all-zero 300-field structs and refuses 5,157. `zeroValueBudget` sets the fields allowed per byte: `0` allows only the 1 Mi floor, and `Infinity` turns the check off. An option out of range is a `RangeError`. The details are on [Limitations and Performance](docs/05-limitations.md#limits).
 
 ---
 
 ## Performance
 
-gobts is not a high-performance serializer. The rough target is within **2× of `JSON.stringify`/`JSON.parse`** for equivalent payloads. Actual numbers on an AMD Ryzen 9 5950X, Bun 1.3.10:
+gobts is not a high-performance serializer, and it trails the engine's built-in `JSON.stringify`/`JSON.parse` by a wide margin. Measured on an AMD Ryzen 9 5950X under Bun 1.3.13 (averages; your numbers will differ):
 
-| Scenario | gobts | JSON equiv | Ratio |
-|----------|-------|------------|-------|
-| encode bigint 42n | 2.81 µs | 34 ns | ~83× |
-| encode string "hello, world!" | 2.88 µs | 43 ns | ~67× |
-| decode bigint | 3.02 µs | 30 ns | ~100× |
-| encode Point (cold) | 7.20 µs | 60 ns | ~120× |
-| encode Point (warm, reused encoder) | 2.53 µs | 62 ns | ~40× |
-| decode Point | 6.66 µs | 83 ns | ~80× |
-| decode []int (1000 elements) | 103 µs | 17.8 µs | ~6× |
-| decode 1000 Points | 318 µs | 75 µs | ~4× |
+| Scenario | gobts | JSON equivalent | Ratio |
+|----------|-------|-----------------|-------|
+| encode `42n` | 2.89 µs | 34 ns | ~85× |
+| encode `"hello, world!"` | 3.21 µs | 44 ns | ~72× |
+| decode bigint | 2.15 µs | 31 ns | ~69× |
+| encode Point (cold) | 6.89 µs | 62 ns | ~112× |
+| encode Point (warm encoder) | 2.93 µs | 62 ns | ~47× |
+| decode Point | 6.57 µs | 84 ns | ~78× |
+| encode `[]int` (1000 elements) | 232 µs | 9.2 µs | ~25× |
+| decode `[]int` (1000 elements) | 102 µs | 18.4 µs | ~6× |
+| encode 1000 Points | 650 µs | 41 µs | ~16× |
+| decode 1000 Points | 441 µs | 75 µs | ~6× |
 
-The gap versus JSON is consistent with the Python and C# ports of this library, and is expected given V8's built-in JSON routines vs. TypeScript object allocation. For large payloads (1000 Points: 4×) the overhead is well within range for typical RPC use cases.
-
-For streaming use cases: reuse a single `GobEncoder` across many messages. The warm-encoder path (type defs emitted once) costs ~2.5 µs per Point message — adequate for most applications.
+The gap is widest on tiny payloads, where gob's framing and type definitions dominate, and narrows on larger ones. For streams, reuse a single `GobEncoder` across many messages: each type definition is then written once, and a Point message costs about 3 µs.
 
 Run benchmarks: `bun bench/index.bench.ts`
 
@@ -664,20 +701,20 @@ Run benchmarks: `bun bench/index.bench.ts`
 ## Development
 
 ```sh
-bun test                          # run all tests (289 tests)
+bun test                          # run all tests
 bun test tests/decoder.test.ts    # one file
 bunx tsc --noEmit                 # type-check only
-bun run build                     # compile to dist/ for npm publishing
+bun run build                     # compile to dist/, the package's entry points
 bun bench/index.bench.ts          # benchmarks
 go -C tests run generate_testdata.go  # regenerate Go fixtures (requires Go)
 ```
 
 Tests include four validation layers:
 
-1. **Go → TS** — every `.gob` file in `tests/testdata/` decoded against a JSON sidecar.
-2. **TS → TS round-trip** — catches asymmetric encoder/decoder bugs.
-3. **TS → Go cross-validation** — gobts output piped to a Go decoder; skipped (not failed) when Go is absent.
-4. **Property tests** — `fast-check` fuzzes round-trip invariants at 1000 runs per shape.
+1. **Go → TS**: every `.gob` file in `tests/testdata/` decoded against a JSON sidecar.
+2. **TS → TS round-trip**: catches asymmetric encoder/decoder bugs.
+3. **TS → Go cross-validation**: gobts output piped to a Go decoder; skipped (not failed) when Go is absent.
+4. **Property tests**: `fast-check` fuzzes round-trip invariants at 1000 runs per shape.
 
 ---
 
@@ -685,9 +722,10 @@ Tests include four validation layers:
 
 | Language | Library |
 |----------|---------|
-| Go | `encoding/gob` (standard library) |
-| Python | `pygob` |
-| C# | `gobdotnet` |
+| Go | [`encoding/gob`](https://pkg.go.dev/encoding/gob) (standard library) |
+| Go, without the types | [gobspect](https://github.com/codepuke/gobspect) and its `gq` tool (decode only) |
+| Python | [pygob](https://github.com/codepuke/pygob) |
+| C# | [gobdotnet](https://github.com/codepuke/gobdotnet) |
 | TypeScript | **gobts** (this library) |
 
 Same mental model across all ports: `Schema`, `SliceOf`, `MapOf`, `GOB_INT`, etc.
