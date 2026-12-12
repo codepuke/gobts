@@ -362,6 +362,7 @@ export class GobEncoder {
 
     if (ft.kind === 'array') {
       const arr = value as unknown[];
+      checkArrayLength(arr, ft.length);
       out.writeUInt(BigInt(arr.length));
       for (const elem of arr) {
         this._writeFieldValue(out, elem, ft.elem);
@@ -558,6 +559,7 @@ export class GobEncoder {
   // ---------------------------------------------------------------------------
 
   private _encodeSliceTopLevel(value: unknown[], elemType: GobFieldType, arrayLength?: number): void {
+    if (arrayLength !== undefined) checkArrayLength(value, arrayLength);
     const ft: GobFieldType = arrayLength !== undefined
       ? { kind: 'array', elem: elemType, length: arrayLength }
       : { kind: 'slice', elem: elemType };
@@ -781,8 +783,10 @@ export class GobEncoder {
       // Compare against the semantic zero.
       return value === f.zero || this._isZero(f.encode(value), f.wire);
     }
-    if (f.kind === 'struct') return false; // structs are never omitted
-    if (f.kind === 'slice' || f.kind === 'array') {
+    // Structs and arrays are omitted only when null (a nil pointer in Go):
+    // Go sends them even when all their fields or elements are zero.
+    if (f.kind === 'struct' || f.kind === 'array') return false;
+    if (f.kind === 'slice') {
       return Array.isArray(value) && (value as unknown[]).length === 0;
     }
     if (f.kind === 'map') {
@@ -861,6 +865,16 @@ export class GobEncoder {
     if (f.kind === 'map') return `map:${this._typeSignature(f.key)}:${this._typeSignature(f.elem)}`;
     if (f.kind === 'marshaler') return `m:${f.marshalerKind}:${f.typeName}`;
     return 'unknown';
+  }
+}
+
+/**
+ * Throws unless `arr` has exactly the `length` elements of its array type. Go
+ * rejects an array whose count differs from its type's length.
+ */
+function checkArrayLength(arr: readonly unknown[], length: number): void {
+  if (arr.length !== length) {
+    throw new GobEncodeError(`array value needs exactly ${length} elements, its type's length, got ${String(arr.length)}`);
   }
 }
 

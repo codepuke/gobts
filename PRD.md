@@ -197,7 +197,7 @@ Our codec registry keys use the unqualified form to match Go's wire convention.
 | `string` | `string` | UTF-8 |
 | `[]byte` | `Uint8Array` | Not `Buffer`, not `ArrayBuffer` |
 | `[]T` | `T[]` | Plain array |
-| `[N]T` | `T[]` | Fixed-length info lost on decode; re-encode via `ArrayOf(elem, N)` |
+| `[N]T` | `T[]` | N elements; an absent field (a nil `*[N]T`) decodes to `null`. A decoded struct's schema keeps the length; a top-level array re-encodes with `arrayLength: N` |
 | `map[K]V` | `Map<K, V>` | Use `Map` to preserve non-string key types; see below |
 | `struct` | `GobObject` \| typed plain object | Typed when a schema is supplied to `decode<T>` |
 | `interface{}` | `unknown` | Concrete value embedded; structs become `GobObject` or registered typed object |
@@ -456,9 +456,9 @@ Both encoding (to detect omission) and decoding (to pre-populate) need a zero va
 - `GOB_INTERFACE` → `null`
 - `GOB_DURATION` → `0n`
 - `SliceOf(...)` → `[]`
-- `ArrayOf(..., N)` → N-length array of element zero values
+- `ArrayOf(..., N)` → `null`: Go always sends an array field, so an absent one was a nil `*[N]T`
 - `MapOf(...)` → `new Map()`
-- `Schema` (nested struct) → never omitted (Go always transmits)
+- `Schema` (nested struct) → `null`: Go always sends a struct field, so an absent one was a nil pointer
 - `SemanticType<T>` → `.zero` from the definition
 
 ---
@@ -832,7 +832,7 @@ Using a scoped `GobReader` on the message slice gives us bounds-checking for fre
 - `""` → zero for `GOB_STRING`.
 - `Uint8Array` of length 0 → zero for `GOB_BYTES`.
 - `Complex.ZERO.equals(v)` → zero for `GOB_COMPLEX`.
-- `[]` (length 0) → zero for `SliceOf` / `ArrayOf`.
+- `[]` (length 0) → zero for `SliceOf`. An array is zero only when `null` (a nil `*[N]T`); otherwise it must have exactly N elements, or `GobEncodeError`.
 - `new Map()` (size 0) → zero for `MapOf`.
 - Nested struct → never zero (Go always transmits).
 
@@ -1109,7 +1109,7 @@ Benchmarks run on every release candidate. Results are committed under `bench/re
 - **`interface{}` encoding needs the Go name.** For Go→TS decoding, no registration needed (the gob stream is self-describing), and a decoded struct keeps the name as `GobObject.goName`, so it re-encodes as it is. To put a struct of your own in an interface field, call `encoder.register(goName, schema)` or pass `goName` to the `GobObject`; for any other value, use `GobInterface`.
 - **No pointer types.** Go pointers are transparent in gob; gobts does not model them.
 - **No channel, function, or unexported fields.** Go's `encoding/gob` rejects these; gobts follows suit.
-- **Array length not preserved on decoded values.** Go `[3]int` decodes to `bigint[]` of length 3; the fixed-length annotation is lost (re-encoding with `ArrayOf(elem, 3)` restores wire fidelity).
+- **A top-level array's length is not preserved.** Go `[3]int` decodes to `bigint[]` of length 3, which re-encodes as a slice (pass `arrayLength: 3` to restore wire fidelity). An array in a decoded struct keeps its length in the struct's schema.
 - **Map ordering.** Go map iteration order is random. Byte-level comparison of map-containing gob streams is unreliable. Decode and compare values structurally.
 - **64-bit integers only.** `bigint` values outside `[-(2^63), 2^63 - 1]` (signed) or `[0, 2^64 - 1]` (unsigned) throw `GobEncodeError` on encode. Fail-loud, not silent truncation.
 - **`time.Time` precision.** `Date` has millisecond precision; Go stores nanoseconds. Sub-millisecond values are truncated. Register a custom codec for full precision.

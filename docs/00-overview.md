@@ -81,7 +81,7 @@ field names carried on the wire. See
 | `string` | `string` | UTF-8; invalid UTF-8 throws unless `stringErrors: 'replace'` |
 | `[]byte` | `Uint8Array` | |
 | `[]T` | `T[]` | |
-| `[N]T` | `T[]` | Fixed-length information is lost on decode |
+| `[N]T` | `T[]` | N elements. An absent field (Go omits only a nil `*[N]T`) decodes to `null`, like an absent struct field. A decoded struct's schema keeps the length; a top-level array does not |
 | `map[K]V` | `Map<K, V>` | Preserves non-string key types |
 | `struct` | `GobObject` | Or a typed plain object with a registered factory |
 | `interface{}` | `unknown` | Concrete value is embedded in the stream; a struct keeps its Go name as `goName` |

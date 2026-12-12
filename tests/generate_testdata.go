@@ -159,6 +159,17 @@ type Wide300 struct {
 	F290, F291, F292, F293, F294, F295, F296, F297, F298, F299 int
 }
 
+// ArrPtr holds an array through a pointer, which Go omits when it is nil;
+// ArrVal holds one by value, which Go always sends, all-zero included.
+type ArrPtr struct {
+	A *[3]int
+	B int
+}
+type ArrVal struct {
+	A [3]int
+	B int
+}
+
 // M is a convenience alias for building JSON sidecar maps.
 type M = map[string]interface{}
 
@@ -610,6 +621,14 @@ func main() {
 		M{"type": "zero_value_budget", "elements": wide300Fits, "fields": 300, "decodes": true})
 	genFresh(dir, "zero_value_budget_exceeds", "zero_value_budget_exceeds",
 		M{"type": "zero_value_budget", "elements": wide300Fits + 1, "fields": 300, "decodes": false})
+
+	// --- Array fields: absent only as a nil pointer ---
+	// A nil *[3]int, a pointer to an all-zero array, and an all-zero [3]int.
+	genStream(dir, "struct_array_fields", []interface{}{
+		ArrPtr{B: 7},
+		ArrPtr{A: &[3]int{}, B: 7},
+		ArrVal{B: 7},
+	})
 
 	fmt.Println("Done generating test data.")
 }

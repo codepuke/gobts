@@ -738,6 +738,10 @@ export class GobDecoder {
   /**
    * The zero value of a field of type `typeId`, or, for a type whose zero
    * value is mutable, a function making a fresh one.
+   *
+   * An absent struct or array field is null. Go always sends a struct or an
+   * array field, so it is absent only when Go had a nil pointer to one
+   * (`*Point`, `*[3]int`), and null re-encodes as that nil pointer.
    */
   private _zeroValue(typeId: number): unknown {
     if (typeId === BOOL) return false;
@@ -750,7 +754,7 @@ export class GobDecoder {
 
     const wt = this._typeRegistry.get(typeId);
     if (wt !== undefined && wt !== null) {
-      if (wt.slice !== undefined || wt.array !== undefined) return newSlice;
+      if (wt.slice !== undefined) return newSlice;
       if (wt.map !== undefined) return newMap;
     }
     return null;

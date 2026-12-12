@@ -91,7 +91,7 @@ obj.get('Y');                          // -7n
 | `string` | `string` | UTF-8; invalid UTF-8 throws unless `stringErrors: 'replace'` (see [Strings](#strings)) |
 | `[]byte` | `Uint8Array` | |
 | `[]T` | `T[]` | |
-| `[N]T` | `T[]` | Fixed-length info is lost on decode |
+| `[N]T` | `T[]` | N elements. An absent field (Go omits only a nil `*[N]T`) decodes to `null`, like an absent struct field. The length is kept in a decoded struct's schema, not on a top-level array |
 | `map[K]V` | `Map<K, V>` | Preserves non-string key types |
 | `struct` | `GobObject` | Or typed plain object with a registered factory |
 | `interface{}` | `unknown` | Concrete value embedded in stream |
@@ -648,7 +648,7 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&p)
 - **`time.Time` loses offset and sub-millisecond precision** through `TimeCodec`. Decode without it (the `GobEncoded` keeps every bit) or register a custom codec for nanosecond or offset fidelity.
 - **`interface{}` encoding needs the Go type's name.** Register a struct's schema (`encoder.register(goName, schema)`) with the fully-qualified Go name, or wrap any value in a `GobInterface(goName, type, value)`. Decoding is always self-describing and requires no registration; registering a decode-side factory is optional, and accepts either the qualified or the unqualified name. A decoded struct keeps the name as `goName` and re-encodes as it is; other interface values come back unwrapped, so re-encoding one takes a `GobInterface`.
 - **No async API.** Use `decoder.feed()` inside a chunk loop for streaming over WebSockets or Node streams.
-- **Array length not preserved.** `[3]int` decodes to `bigint[]` of length 3; re-encode with `ArrayOf(GOB_INT, 3)` to restore wire fidelity.
+- **A top-level array's length is not preserved.** `[3]int` decodes to `bigint[]` of length 3, which re-encodes as a slice; pass `arrayLength: 3` to `encode()` to restore wire fidelity. An array in a decoded struct keeps its length in the struct's schema.
 - **Map ordering is non-deterministic** in Go. Byte-level comparison of map-containing gob streams is unreliable: decode and compare structurally.
 - **Distinct Go map keys can collapse.** A decoded `Map` compares keys with SameValueZero, so keys Go keeps apart but JavaScript sees as equal become one entry, the last one read winning: `int(1)`, `int64(1)` and `uint(1)` in a `map[any]T` all decode to `1n`, every NaN key in a `map[float64]T` decodes to the same `NaN`, and with `stringErrors: 'replace'` invalid UTF-8 keys can decode to the same string. Struct and array keys decode to fresh objects and never collapse, but `get()` cannot find them by value: iterate instead.
 - **Codecs match by type name, and Go does not always send one.** A `time.Time` behind a pointer, in a map or in an array, among others, stays a `GobEncoded`; see [Values that arrive without a name](#values-that-arrive-without-a-name).

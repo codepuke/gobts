@@ -107,6 +107,16 @@ type Bag struct {
 	ByName map[string]interface{}
 }
 
+// ArrPtr and ArrVal mirror the array-field structs in generate_testdata.go.
+type ArrPtr struct {
+	A *[3]int
+	B int
+}
+type ArrVal struct {
+	A [3]int
+	B int
+}
+
 // --- Result type ---
 
 type result struct {
@@ -501,6 +511,19 @@ func run(testName string, data []byte) {
 			return
 		}
 		writeOK(v)
+
+	// --- Array fields: an ArrPtr with A nil, an ArrPtr with A set, an ArrVal ---
+	case "array_fields":
+		dec := gob.NewDecoder(bytes.NewReader(data))
+		var p1, p2 ArrPtr
+		var v ArrVal
+		for i, dst := range []interface{}{&p1, &p2, &v} {
+			if err := dec.Decode(dst); err != nil {
+				writeErr(fmt.Sprintf("decode value %d: %v", i, err))
+				return
+			}
+		}
+		writeOK([]interface{}{p1, p2, v})
 
 	// --- time.Duration field ---
 	case "struct_duration":

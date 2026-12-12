@@ -29,8 +29,10 @@ title: Limitations and Performance
   Encoding a string with a lone UTF-16 surrogate writes U+FFFD in its place.
 - **`SemanticType` converts on encode only.** The decoder returns the underlying
   wire primitive; convert after decoding.
-- **Array length is not preserved.** `[3]int` decodes to a `bigint[]` of length
-  3; re-encode with `ArrayOf(GOB_INT, 3)` to restore wire fidelity.
+- **A top-level array's length is not preserved.** `[3]int` decodes to a
+  `bigint[]` of length 3, which re-encodes as a slice; pass `arrayLength: 3` to
+  `encode()` to restore wire fidelity. An array in a decoded struct keeps its
+  length in the struct's schema.
 - **Map ordering is non-deterministic**, so byte-level comparison of
   map-containing streams is unreliable. Compare decoded values.
 - **Distinct Go map keys can collapse.** A decoded map is a JavaScript `Map`,

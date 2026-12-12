@@ -125,6 +125,12 @@ the byte stream is shorter than the one for `Point{3, 4}`. The decoder
 pre-populates every field with its zero value before applying the wire's field
 deltas, so the omitted `Y` comes back as `0n`.
 
+Struct and array fields are the exception: Go sends them even when every field
+or element is zero, and omits one only when it is a nil pointer (`*Point`,
+`*[3]int`). Such an absent field decodes to `null`, and `null` encodes as the
+nil pointer again. An array value must have exactly its type's length: the
+encoder throws `GobEncodeError` for any other count, wherever the array is.
+
 :::examples zero-fields-omitted
 
 ## Wire format notes
