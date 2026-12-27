@@ -13,11 +13,11 @@ Working log for implementing `gobts`. Claude Code reads this at the start of eac
 
 ## Current state
 
-**Phase:** All phases complete ✅, plus documentation-snippet integration (2026-08-20), the wire-format fix port from the gobspect sweep (2026-12-11), the cross-port decisions D1-D10, the round-2 review items (released as v0.1.0), the round-3 items N1-N10 (2026-12-11) and the round-4 hunt items (2026-12-26), prepared as v0.2.0.
-**Last session:** 2026-12-26 (Session 9): round-4 rulings S1-S13 and T3-T13, X3. See Discovered work #14.
-**Branch:** main (24 commits ahead of origin/main, not pushed, not tagged: the lead reviews, pushes, tags v0.2.0 and rebuilds the release tarball)
+**Phase:** All phases complete ✅, plus documentation-snippet integration (2026-08-20), the wire-format fix port from the gobspect sweep (2026-12-11), the cross-port decisions D1-D10, the round-2 review items (released as v0.1.0), the round-3 items N1-N10 (2026-12-11) and the round-4 hunt items (2026-12-26), released as v0.2.0; dev dependencies updated 2026-12-27 (#16).
+**Last session:** 2026-12-27 (Session 10): TypeScript 7, fast-check 5, @types/bun 1.5, CI on Bun 1.5.0. See Discovered work #16.
+**Branch:** main (the #16 commits ahead of origin/main, not pushed, not tagged: the lead reviews, pushes and releases)
 
-**Next session:** Release v0.2.0 (tag, GitHub release with the `npm pack` tarball, its sha256, and the CHANGELOG section as the notes); watch the first CI run. Then Discovered work #15.
+**Next session:** Watch the first CI run on Bun 1.5.0. Then Discovered work #15 and #17.
 
 ---
 
@@ -669,6 +669,51 @@ T4, T7, T8, X3, docs (T13), S11.
 - **JSC's bigint `Map` hash was not probed** (only V8's, and both engines'
   number hashes); S11's documentation covers bigint keys in general.
 
+### 16. Dev dependency update (done 2026-12-27)
+
+Every dev dependency moved to its latest release, and CI to Bun 1.5.0.
+`bun run test` 695 pass / 0 fail (19,883 `expect()` calls) under Bun
+1.3.13 and Bun 1.5.0, before and after; both tsc checks, gofmt and
+`go -C tests vet ./...` clean; every CI step run in clean clones with each
+Bun.
+
+- **typescript 5.9.3 -> 7.1.2** (b95aa16), the native compiler. TypeScript 6
+  changed two defaults this repo relied on: `types` is now `[]`, so
+  `tsconfig.json` lists `["bun"]`; `rootDir` is no longer inferred (TS5011),
+  so `tsconfig.build.json` sets `./src`. The build emits the same 33 files;
+  every `.d.ts` and `.js` matches 5.9.3's but for quote style (`'struct'`
+  for `"struct"` in literal types, single-quoted import specifiers); the
+  declaration maps drop an empty `sourceRoot` and gain segments, every old
+  one mapping where it did. A packed tarball imports under Node 24 (every
+  export path), and a consumer typechecks against it with TypeScript 5.4.5,
+  5.9.3, 6.0.3 and 7.1.2 (NodeNext and bundler, `skipLibCheck` off). A
+  `git+file` install ran `prepare` with 7.1.2 and built the same `dist/`.
+- **fast-check 4.7.0 -> 5.0.1** (a62bb21). No default export (robustness
+  tests import `* as fc`), and `fc.assert` always returns a Promise, so the
+  twelve property tests are async and await it. Same properties, arbitraries
+  and run counts.
+- **@types/bun 1.3.12 -> 1.5.0** (7dbf4d7), specifier still `latest`.
+- **Transitive** (2d6671c): pure-rand 8.4.2, @types/node 26.6.12,
+  undici-types 8.14.1 (and 8.9.0 under @types/node).
+- **CI: Bun 1.5.0** (3f0bd59). mitata 1.0.34, setup-bun v2.2.0,
+  checkout@v7, setup-go@v7 and `tests/go.mod` (google/uuid v1.6.0) were
+  already the latest.
+
+### 17. Open items found during #16
+
+- **Bun 1.5 writes `lockfileVersion: 2` when it creates `bun.lock`**, and
+  Bun 1.3.13 ignores such a file ("Ignoring lockfile"; `--frozen-lockfile`
+  fails). It keeps version 1 when it edits an existing one, so the
+  committed lock (version 1) works with both. Regenerating the lock from
+  scratch with Bun 1.5 ends 1.3.13 support for it.
+- **The performance tables say "under Bun 1.3.13"** (README, docs page 05)
+  and the hash-flooding figures "Bun 1.3": they are measurements and were
+  not re-run, since the machine was under heavy load (load average 80-95
+  on 32 threads). Re-measure on an idle machine to restate them for Bun 1.5.
+- **CLAUDE.md says "TypeScript 5.4+"**; the toolchain is now TypeScript 7
+  (5.4+ remains true for consumers of the `.d.ts`). Left to the user, with
+  the suggested text in the session report.
+
 ---
 
 ## Decisions log
@@ -699,7 +744,7 @@ T4, T7, T8, X3, docs (T13), S11.
 - **2026-12-11 (round 3, N2)**: A hostile map type whose key type contains the map is a `GobDecodeError` when described; Go map keys cannot contain their map.
 - **2026-12-11 (round 3, N1)**: With `wrapInterfaces`, the value is decoded before its descriptor is built, so a corrupt value reports the same error as without the option. A non-boolean `wrapInterfaces` is a `RangeError`, like the other options. The encoder's top-level inference treats a `GobInterface` as `GOB_INTERFACE`, so a decoded `[]any` or `map[any]T` re-encodes with no options.
 - **2026-12-11 (round 3, N1)**: The fixtures that register types (`iface_wrap_fields`, `iface_wrap_top_level`) come from fresh processes; `map_any_typed` needs only Go's built-in names, so it is appended to the main run with `genSorted`. The Go types are `Celsius`, `Box{V any}`, and for N2 `SM map[string]SM`, `SA [2][]SA` and `Cycles{S; M SM; A SA}` (the generator already had `M` and `A`).
-- **2026-12-11 (round 3, N10)**: CI pins Go 1.27.x and Bun 1.3.13, the toolchains the suite was run with locally, rather than `tests/go.mod`'s `go 1.21`. It builds go_verify once before the tests (Bun's default 5 s per-test timeout cannot be raised in bunfig.toml).
+- **2026-12-11 (round 3, N10)**: CI pins Go 1.27.x and Bun 1.3.13 (Bun 1.5.0 since 2026-12-27), the toolchains the suite was run with locally, rather than `tests/go.mod`'s `go 1.21`. It builds go_verify once before the tests (Bun's default 5 s per-test timeout cannot be raised in bunfig.toml).
 - **2026-12-11 (round 3, N8)**: The version bump and install snippets were done here, as the lead's brief for this round asked; the tag and the release tarball are the lead's.
 
 - **2026-12-26 (round 4, S1)**: The representative is the first schema met whose definition is identical; candidates are those with the same field count and name, and a comparison assumes a pair under comparison equal, so recursive schemas terminate. Struct definitions are written from the representative. `register()` keeps one registration per representative, the last.
@@ -708,6 +753,8 @@ T4, T7, T8, X3, docs (T13), S11.
 - **2026-12-26 (round 4, S9)**: `tryDecode()` after a framing error calls `decode()`, which throws, so `for...of` cannot end quietly. `feed()` still accepts bytes after it.
 - **2026-12-26 (round 4, S12)**: The check compares `Map.size` with the wire count after the map is read; the error skips the value as other corrupt data does. Fixtures that never decode now (`map_invalid_utf8`, `map_nan_keys`) are left out of the truncation and wrapInterfaces sweeps.
 - **2026-12-26 (round 4, T4)**: The constructor keeps the caller's array without copying and never writes to it; the first `feed()` copies into a buffer of the decoder's own (at least 4 KiB, twice what it needs).
+- **2026-12-27 (deps)**: TypeScript 7 rather than the latest 6.x: it does everything this repo needs (both tsc configs, the build with declarations and declaration maps, `rewriteRelativeImportExtensions`, `prepare` on install from git). The build inherits `types: ["bun"]`, as it inherited the automatic `@types` inclusion before.
+- **2026-12-27 (deps)**: `@types/bun` keeps the `latest` specifier (`bun update` rewrote it to `^1.5.0`; reverted). The lock is written by Bun 1.3.13, at `lockfileVersion: 1`, which both CI's Bun 1.5.0 and a local 1.3.13 install from with `--frozen-lockfile`.
 
 ---
 
@@ -886,3 +933,16 @@ T4, T7, T8, X3, docs (T13), S11.
 - Partial / blocked: CLAUDE.md not edited (see #15). Not pushed, not
   tagged.
 - Next session: release v0.2.0; then #15.
+
+### 2026-12-27 (Session 10)
+- Worked on: the dev dependency update (Discovered work #16).
+- Completed: commits b95aa16 (typescript 7.1.2), a62bb21 (fast-check
+  5.0.1), 7dbf4d7 (@types/bun 1.5.0), 2d6671c (transitive refresh),
+  3f0bd59 (CI on Bun 1.5.0), and this PROGRESS update.
+- Verified: `bun run test` 695 pass / 0 fail under Bun 1.3.13 and 1.5.0,
+  as before the update; both tsc checks, gofmt and vet clean; the
+  generator is deterministic; `dist/` compared with TypeScript 5.9.3's;
+  consumer checks from the packed tarball and from a `git+file` install.
+- Partial / blocked: CLAUDE.md not edited (see #17); benchmarks not
+  re-measured (#17). Not pushed, not tagged.
+- Next session: watch the first CI run on Bun 1.5.0; then #15 and #17.
