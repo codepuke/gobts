@@ -169,7 +169,9 @@ export class GobEncoder {
       const raw = value instanceof GobEncoded ? value : undefined;
       const typeName = options?.marshalerType ?? raw!.typeName;
       const marshalerKind = options?.marshalerKind ?? raw?.kind ?? this._codecFor(typeName).kind;
-      this._encodeSingleton(value, { kind: 'marshaler', typeName, marshalerKind });
+      // An explicit marshalerKind relabels a GobEncoded at the top level.
+      const v = raw !== undefined && raw.kind !== marshalerKind ? new GobEncoded(raw.typeName, raw.data, marshalerKind) : value;
+      this._encodeSingleton(v, { kind: 'marshaler', typeName, marshalerKind });
       return;
     }
 
@@ -509,12 +511,22 @@ export class GobEncoder {
   }
 
   /**
-   * A marshaler value's bytes: a `GobEncoded`'s own, verbatim, or else what
-   * the codec registered for the type makes of the value, which must be a
-   * codec for the kind being written.
+   * A marshaler value's bytes: a `GobEncoded`'s own, verbatim, if they are of
+   * the kind being written, or else what the codec registered for the type
+   * makes of the value, which must be a codec for that kind.
    */
   private _marshal(value: unknown, typeName: string, kind: MarshalerKind): Uint8Array {
-    if (value instanceof GobEncoded) return value.data;
+    if (value instanceof GobEncoded) {
+      // Go decodes a value only from the kind its type implements: a uuid's
+      // MarshalBinary bytes in a GobEncoder slot are refused. (Type names are
+      // not compared: Go often sends none.)
+      if (value.kind !== kind) {
+        throw new GobEncodeError(
+          `a GobEncoded of type ${JSON.stringify(value.typeName)} holds '${value.kind}' bytes, but the slot is a '${kind}' marshaler of type ${JSON.stringify(typeName)}: Go decodes a value only from the kind its type implements`,
+        );
+      }
+      return value.data;
+    }
     const codec = this._codecFor(typeName);
     if (codec.kind !== kind) {
       throw new GobEncodeError(

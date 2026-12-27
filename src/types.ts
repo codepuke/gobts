@@ -41,7 +41,8 @@ export type MarshalerKind = 'gob' | 'binary' | 'text';
  * A marshaler value kept as its raw bytes: what the decoder returns for a type
  * with no codec registered, or one whose codec cannot represent the value.
  * The encoder writes it back verbatim, as the marshaler kind it came from,
- * without consulting any codec, so a decoded value always round-trips.
+ * without consulting any codec, so a decoded value always round-trips. In a
+ * `Marshaler` slot it must be of the slot's kind.
  */
 export class GobEncoded {
   /** The unqualified Go type name from the wire (`"Time"`); empty when Go sent none. */

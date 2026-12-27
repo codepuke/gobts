@@ -551,7 +551,7 @@ The `kind` is the Go interface gob uses for the type: `'gob'` for a `GobEncoder`
 
 ### GobEncoded
 
-A marshaler value with no codec decodes to a `GobEncoded`: `typeName` (unqualified, and empty when Go sent no name, as it does for a value reached through a pointer, a map or an array), the raw `data`, and the `kind` it came from. The encoder writes a `GobEncoded` verbatim, as that kind, without consulting any codec, at the top level or in a field.
+A marshaler value with no codec decodes to a `GobEncoded`: `typeName` (unqualified, and empty when Go sent no name, as it does for a value reached through a pointer, a map or an array), the raw `data`, and the `kind` it came from. The encoder writes a `GobEncoded` verbatim, as that kind, without consulting any codec, at the top level or in a field. In a `Marshaler(name, kind)` slot it must be of the slot's kind, since Go decodes a value only from the kind its type implements: a `'binary'` uuid blob in a `'gob'` field is a `GobEncodeError` naming the field and both kinds. At the top level, an explicit `marshalerKind` relabels it.
 
 ---
 

@@ -71,6 +71,11 @@ error, a corrupt message length) now say so.
   `GobEncodeError`, as is any stack exhaustion.
 - An interface type name over 1,024 bytes of UTF-8, which Go's decoder
   refuses, is a `GobEncodeError` when written, and in `register()`.
+- A `GobEncoded` in a `Marshaler(name, kind)` slot of another kind (a
+  `'binary'` `uuid.UUID` blob in a `Marshaler('Time', 'gob')` field) is a
+  `GobEncodeError` naming the field and both kinds. It used to be written
+  as it was, and Go's decoder refused it. An explicit top-level
+  `marshalerKind` still relabels a `GobEncoded`.
 - A map that decodes to fewer entries than the stream sent, because keys
   distinct in Go are equal here (`int(1)` and `int64(1)` interface keys
   without `wrapInterfaces`, NaN keys, strings decoded with `'replace'`), is

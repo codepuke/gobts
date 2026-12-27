@@ -659,11 +659,13 @@ T4, T7, T8, X3, docs (T13), S11.
   `c.Point`. Go itself cannot tell such types apart on the wire either; a
   GobObject's `goName` or a `GobInterface` names each. Not changed; maybe
   throw on a conflicting re-registration.
-- **A `GobEncoded` in a `Marshaler` slot of another kind is written as it
+- ~~**A `GobEncoded` in a `Marshaler` slot of another kind is written as it
   is.** `_marshal` returns a `GobEncoded`'s bytes without comparing its
   `kind` with the slot's, so `GobEncoded('UUID', bytes, 'binary')` in a
   `Marshaler('Time', 'gob')` field is written, and Go fails to decode it.
-  Type names cannot be compared (Go often sends none), but kinds could.
+  Type names cannot be compared (Go often sends none), but kinds could.~~
+  Fixed in the commit after 9bff40d: a kind other than the slot's is a
+  `GobEncodeError`; a top-level `marshalerKind` still relabels.
 - **JSC's bigint `Map` hash was not probed** (only V8's, and both engines'
   number hashes); S11's documentation covers bigint keys in general.
 

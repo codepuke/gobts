@@ -7,7 +7,9 @@ import {
   GOB_BOOL, GOB_INT, GOB_FLOAT, GOB_STRING, GOB_INTERFACE, SliceOf, MapOf, ArrayOf,
 } from '../src/types.ts';
 import { GobDecodeError, GobEncodeError, UnexpectedEndOfStreamError } from '../src/errors.ts';
-import { loadTestdata } from './fixtures.ts';
+import { goVerifyAvailable, loadTestdata, runGoVerify } from './fixtures.ts';
+
+const maybeTest = goVerifyAvailable() ? test : test.skip;
 
 function decodeAll(bytes: Uint8Array, codecs?: Record<string, Codec<unknown>>): unknown[] {
   return [...new GobDecoder(bytes, codecs ? { codecs } : undefined)];
@@ -306,6 +308,52 @@ describe('codec kind', () => {
     enc.encode(new GobEncoded('UUID', new Uint8Array(16), 'binary'));
     enc.encode(new GobEncoded('UUID', new Uint8Array(16), 'binary'), { marshalerKind: 'text' });
     expect(decodeAll(enc.bytes()).map(v => (v as GobEncoded).kind)).toEqual(['binary', 'text']);
+  });
+
+  // Regression: a GobEncoded in a Marshaler slot was written whatever its
+  // kind, so a 'binary' uuid.UUID blob in a Marshaler('Time', 'gob') field
+  // went out silently and Go's decoder failed on it ("Time.UnmarshalBinary:
+  // unsupported version"). Go decodes a value only from the kind its type
+  // implements, so a kind other than the slot's is now a GobEncodeError.
+  describe('in a Marshaler slot of another kind', () => {
+    const Event = new Schema('Event', { At: Marshaler('Time', 'gob'), ID: Marshaler('UUID', 'binary') });
+    const [first] = decodeAll(loadTestdata('struct_event').gobBytes) as GobObject[];
+    const at = first!.get('At') as GobEncoded;
+    const id = first!.get('ID') as GobEncoded;
+
+    test('is a GobEncodeError naming the field and both kinds', () => {
+      const enc = new GobEncoder();
+      const err = caught(() => enc.encode({ At: id, ID: id }, { schema: Event }));
+      expect(err).toBeInstanceOf(GobEncodeError);
+      expect(err.message).toBe(
+        "Event.At: a GobEncoded of type \"UUID\" holds 'binary' bytes, but the slot is a 'gob' marshaler of type \"Time\": Go decodes a value only from the kind its type implements",
+      );
+      expect(enc.bytes().length).toBe(0);
+    });
+
+    test('wherever the slot is', () => {
+      const InSlice = new Schema('S', { L: SliceOf(Marshaler('Time', 'gob')) });
+      expect(caught(() => new GobEncoder().encode({ L: [at, id] }, { schema: InSlice })).message)
+        .toStartWith("S.L[1]: a GobEncoded of type \"UUID\" holds 'binary' bytes, but the slot is a 'gob' marshaler");
+      const InMap = new Schema('M', { M: MapOf(GOB_STRING, Marshaler('UUID', 'binary')) });
+      expect(caught(() => new GobEncoder().encode({ M: new Map([['a', at]]) }, { schema: InMap })))
+        .toBeInstanceOf(GobEncodeError);
+    });
+
+    test('an explicit top-level marshalerKind still relabels a GobEncoded', () => {
+      const enc = new GobEncoder();
+      enc.encode(id, { marshalerKind: 'text' });
+      expect((decodeAll(enc.bytes())[0] as GobEncoded).kind).toBe('text');
+    });
+
+    maybeTest('matching kinds still round-trip through Go', async () => {
+      const values = decodeAll(loadTestdata('struct_event').gobBytes) as GobObject[];
+      const enc = new GobEncoder();
+      for (const v of values) enc.encode({ At: v.get('At'), ID: v.get('ID') }, { schema: Event });
+      expect(await runGoVerify('event_stream', enc.bytes())).toEqual(
+        (loadTestdata('struct_event').expected as { values: unknown[] }).values,
+      );
+    });
   });
 
   test('a marshaler type with no codec, and no GobEncoded, is a GobEncodeError', () => {

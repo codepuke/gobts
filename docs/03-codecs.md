@@ -14,7 +14,10 @@ bytes, undisturbed, and the marshaler `kind` the bytes came from (`'gob'`,
 one that Go sent without its type name (see
 [below](#values-that-arrive-without-a-name)). The encoder writes a `GobEncoded`
 back verbatim, as the same kind, without consulting any codec, so a decoded
-value always re-encodes to the bytes it came from.
+value always re-encodes to the bytes it came from. In a `Marshaler(name, kind)`
+field it must be of the field's kind, as Go decodes a value only from the kind
+its type implements; another kind is a `GobEncodeError` naming the field and
+both kinds.
 
 Codecs ship as separate entry points so applications that only move scalars
 never pull them in:
