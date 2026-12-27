@@ -637,7 +637,18 @@ export class GobDecoder {
       (qualifiedName !== undefined ? this._factory.get(qualifiedName) : undefined) ??
       this._factory.get(typeName);
     if (factory !== undefined) {
-      return factory(fields);
+      try {
+        return factory(fields);
+      } catch (e) {
+        if (isStackOverflow(e)) throw e;
+        // Always wrapped, as a codec's errors are: an EndOfStreamError or
+        // UnexpectedEndOfStreamError from the factory (one that decodes a
+        // nested gob payload) must not pass for the end of this stream.
+        throw new GobDecodeError(
+          `decoding a struct of type ${JSON.stringify(typeName)}: its registered factory threw ${errorText(e)}`,
+          { cause: e },
+        );
+      }
     }
     // GobObject.type stays the unqualified wire name, matching the sister ports
     // and the testdata sidecars. A struct from an interface slot keeps the name
@@ -817,6 +828,10 @@ function marshalerOf(wt: WireType): [string, MarshalerKind] | undefined {
 
 function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+function errorText(e: unknown): string {
+  return e instanceof Error ? `${e.name}: ${e.message}` : String(e);
 }
 
 // ---------------------------------------------------------------------------

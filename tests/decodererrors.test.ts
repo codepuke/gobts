@@ -1,0 +1,71 @@
+import { test, expect, describe } from 'bun:test';
+import { GobDecoder } from '../src/decoder.ts';
+import { GobEncoder } from '../src/encoder.ts';
+import { decode, encode } from '../src/index.ts';
+import { EndOfStreamError, GobDecodeError, UnexpectedEndOfStreamError } from '../src/errors.ts';
+import { Schema, GOB_BYTES, GOB_INT } from '../src/types.ts';
+
+// ---------------------------------------------------------------------------
+// Errors thrown by a registered factory (S3, T5)
+//
+// Regression: a factory was called unwrapped, so one that decodes a nested
+// gob payload with decode() and meets an empty one (EndOfStreamError) ended
+// a for...of loop silently, losing values, and one that meets a cut payload
+// (UnexpectedEndOfStreamError) made a complete stream look partial forever:
+// tryDecode() returned { ok: false } with hasMore() true. Codecs were already
+// wrapped; factories now are too.
+// ---------------------------------------------------------------------------
+
+describe('a factory that throws', () => {
+  // Go: type Envelope struct { Seq int; Payload []byte }, Payload a gob stream.
+  const Envelope = new Schema('Envelope', { Seq: GOB_INT, Payload: GOB_BYTES });
+  const factory = (f: Record<string, unknown>) => ({ seq: f['Seq'], inner: decode(f['Payload'] as Uint8Array) });
+  const stream = (payloads: Uint8Array[]): Uint8Array => {
+    const enc = new GobEncoder();
+    payloads.forEach((Payload, i) => enc.encode({ Seq: BigInt(i + 1), Payload }, { schema: Envelope }));
+    return enc.bytes();
+  };
+
+  test('an EndOfStreamError from the factory is a GobDecodeError, not the end of the stream', () => {
+    const dec = new GobDecoder(stream([encode(1n), new Uint8Array(0), encode(3n)]));
+    dec.register('Envelope', factory);
+    const seen: unknown[] = [];
+    let err: unknown;
+    try {
+      for (const v of dec) seen.push((v as { seq: bigint }).seq);
+    } catch (e) {
+      err = e;
+    }
+    expect(seen).toEqual([1n]);
+    expect(err).toBeInstanceOf(GobDecodeError);
+    expect((err as Error).message).toBe('decoding a struct of type "Envelope": its registered factory threw EndOfStreamError: end of gob stream');
+    expect((err as Error).cause).toBeInstanceOf(EndOfStreamError);
+    // The value was consumed: the next one decodes.
+    expect((dec.decode() as { seq: bigint }).seq).toBe(3n);
+    expect(() => dec.decode()).toThrow(EndOfStreamError);
+  });
+
+  test('an UnexpectedEndOfStreamError from the factory does not stall a complete stream', () => {
+    const dec = new GobDecoder(stream([encode('hello').subarray(0, 4), encode(2n)]));
+    dec.register('Envelope', factory);
+    let err: unknown;
+    try {
+      dec.tryDecode();
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(GobDecodeError);
+    expect(err).not.toBeInstanceOf(UnexpectedEndOfStreamError);
+    expect((err as Error).cause).toBeInstanceOf(UnexpectedEndOfStreamError);
+    expect(dec.tryDecode()).toEqual({ ok: true, value: { seq: 2n, inner: 2n } });
+    expect(dec.tryDecode()).toEqual({ ok: false });
+    expect(dec.hasMore()).toBe(false);
+  });
+
+  test('any other error is wrapped, with the original as cause', () => {
+    const dec = new GobDecoder(stream([encode(1n)]), {
+      registry: new Map([['Envelope', () => { throw new TypeError('bad'); }]]),
+    });
+    expect(() => dec.decode()).toThrow('decoding a struct of type "Envelope": its registered factory threw TypeError: bad');
+  });
+});
