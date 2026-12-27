@@ -8,7 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Decoded interface values can keep their Go type, slices, maps and arrays
 that contain themselves encode, and array fields follow Go: absent only as a
-nil pointer, and always of their type's length.
+nil pointer, and always of their type's length. Struct types of one bare
+name from different Go packages keep their own type IDs, the encoder checks
+every value against its field type and Go's limits, and errors that used to
+lose data or stall a stream (collapsed map keys, a factory's end-of-stream
+error, a corrupt message length) now say so.
 
 ### Breaking changes
 
@@ -27,6 +31,69 @@ nil pointer, and always of their type's length.
   `type S []S`) used to have an undefined schema; it now has one, and
   re-encodes. `schema` is undefined only for a `GobObject` constructed
   without one.
+- The encoder checks every value against its field type, and a value of
+  the wrong JavaScript type is a `GobEncodeError` naming its position
+  (`Outer.Items[3] > Point.X`), the Go type and what it got. It used to be
+  written as garbage (a string in a `[]byte` field as zero bytes, in a float
+  field as `NaN`, `'false'` in a bool field as `true`, a `Map` in a struct
+  slot as an all-zero struct) or to fail with JavaScript's own `TypeError` or
+  `RangeError` (`3.7` or `5n` in the wrong field). A field takes the types
+  its decoder produces, plus a safe integer `number` for a Go int or uint; a
+  map takes a `Map`, not a plain object; a struct takes a `GobObject` or a
+  plain object. A key a struct's schema lacks is an error rather than
+  dropped, and so is a `GobObject` whose schema is not its slot's type.
+  Errors your code throws while encoding (getters, `SemanticType.encode`,
+  codecs) are wrapped in `GobEncodeError`, with the original as `cause`.
+- Two struct schemas share a type ID exactly when their definitions are
+  identical: the same name and the same fields, in order, of the same
+  types. They used to share one whenever their names matched, and gob
+  sends a struct's bare name, so `a.Pair{X, Y}` and `b.Pair{Y, X}` were
+  written against one definition and Go swapped or zeroed fields, or
+  refused the stream. `register(goName, schema)` is keyed by the schema's
+  type the same way: a `GobObject` whose schema has other fields than the
+  registered one no longer takes its name, and one without a schema takes
+  the registration under its `goName`, else the only one for its type name
+  (two of that name are a `GobEncodeError`).
+- Collections are identified by their element and key type IDs, so a
+  non-recursive collection now gets its type ID after its element's: type
+  IDs in encoded streams can differ from v0.1.0's (they are labels; Go reads
+  either).
+- An empty `Map` field is sent with no entries, as Go sends a non-nil
+  empty map; it used to be omitted, so Go read a nil map, which panics when
+  written to. Only `null` or `undefined` is omitted. Decoding is unchanged:
+  an absent map field, a Go nil map, decodes to an empty `Map`.
+- A string with a lone UTF-16 surrogate is a `GobEncodeError`; it used to
+  be written with U+FFFD in its place.
+- The encoder enforces the decoder's depth limit, `EncodeOptions.maxDepth`
+  (default `DEFAULT_MAX_DEPTH`, 1,000), counted the same way, so a value it
+  writes decodes with the same `maxDepth`. Deeper values, which used to be
+  written (or to overflow the stack with a raw `RangeError`), are a
+  `GobEncodeError`, as is any stack exhaustion.
+- An interface type name over 1,024 bytes of UTF-8, which Go's decoder
+  refuses, is a `GobEncodeError` when written, and in `register()`.
+- A map that decodes to fewer entries than the stream sent, because keys
+  distinct in Go are equal here (`int(1)` and `int64(1)` interface keys
+  without `wrapInterfaces`, NaN keys, strings decoded with `'replace'`), is
+  a `GobDecodeError`. The last key used to win silently.
+- An interface value whose concrete type is the interface type is a
+  `GobDecodeError` with or without `wrapInterfaces`, as Go refuses it. It
+  used to decode to the nested value without the option.
+- A framing error (a message length prefix longer than 8 bytes, or a
+  length at or past `MAX_MESSAGE_SIZE`) is fatal: `hasMore()` turns false
+  and every later `decode()` or `tryDecode()` throws "gob stream unusable
+  after an earlier framing error", with the first error as `cause`. The
+  decoder used to repeat the error forever with `hasMore()` true.
+- An error a registered factory throws is wrapped in a `GobDecodeError`
+  naming the struct type, as codec errors are. An `EndOfStreamError` from a
+  factory that decodes a nested payload used to end a `for...of` loop
+  silently, and an `UnexpectedEndOfStreamError` stalled a complete stream.
+- `InferSchema` types collection fields by their element types
+  (`SliceOf(GOB_STRING)` as `string[]`, `MapOf(GOB_STRING, GOB_INT)` as
+  `Map<string, bigint>`), as documented, instead of `unknown[]` and
+  `Map<unknown, unknown>`. `SliceField`, `MapField`, `ArrayField` and
+  `ElemType` take their element types as type parameters, with defaults, so
+  existing annotations still compile; code that relied on the loose types
+  may not.
 
 ### New
 
@@ -41,22 +108,54 @@ nil pointer, and always of their type's length.
   wrapped value re-encodes under the same name with a type Go accepts, so
   `int(1)` and `int64(1)` keys of a `map[any]T` stay apart and a top-level
   `any` holding a struct round-trips. A value a codec decoded re-encodes
-  only through the same codec. With the option, an interface value whose
-  concrete type is the interface type, which Go rejects, is a
-  `GobDecodeError`; a non-boolean option is a `RangeError`.
+  only through the same codec. A non-boolean option is a `RangeError`.
 - `SliceOf`, `MapOf` (its element, not its key) and `ArrayOf` take the
   element type as a function, called once, the first time it is read, so a
   collection can contain itself: `const S: SliceField = SliceOf(() => S)` is
   Go's `type S []S`. The element type parameter's type is exported as
-  `ElemType`. The encoder gives a collection its type ID before its element,
-  as Go does, so each such type is defined once.
+  `ElemType`. A collection met again while its element resolves gets its
+  type ID there, as in Go, so each such type is defined once, and another
+  descriptor of the type reached through it (a field `SliceOf(A)` for
+  `A = ArrayOf(() => SliceOf(A), 2)`) shares the ID; Go refused that
+  stream before. Build each self-referential type once and reuse it.
 - The decoder builds one descriptor per wire type and shares it: two decoded
   values of one type have the same `schema` object, and a collection type's
   descriptor is the same object wherever it appears.
-- At the top level, `encode()` infers `GOB_INTERFACE` as the element or key
-  type of an array or `Map` whose first element or key is a `GobInterface`.
+- At the top level, `encode()` infers `GOB_INTERFACE` for an array's
+  elements, or a `Map`'s keys or values, when any of them is `null` or a
+  `GobInterface`, so a decoded `[]any` or `map[any]T` re-encodes with no
+  options whatever its first entry (it used to depend on Go's map order).
+- `encode(null)` writes a top-level nil interface, the bytes Go's
+  `Encode(&x)` writes for a nil `x` of type `any`. `undefined` is still an
+  error.
+- `EncodeOptions.maxDepth`, validated as `DecodeOptions.maxDepth` is.
 - CI: `.github/workflows/test.yml` runs the tests, with Go for the
   cross-validation, and both type checks on every push and pull request.
+  The tests run with a 30 s per-test timeout (`bun run test`, which is
+  `bun test --timeout 30000`), in CI and locally.
+
+### Fixed
+
+- `feed()` is amortized linear. It copied the whole buffer on every call,
+  so 16 MiB fed in 16 KiB chunks took 5.7 s; it now takes about 40 ms.
+- `register()` on a decoder no longer writes into the
+  `DecodeOptions.registry` Map it was given.
+- An interface value that cannot be encoded is named by its kind (an
+  array, a `Map`, a `Date`, a `GobEncoded`), not as "a plain object", with
+  pointers to `GobInterface` and `wrapInterfaces`.
+- A stack overflow is recognised reliably, so deep values are reported as
+  nesting errors under Node too.
+
+### Documentation
+
+- An absent marshaler field (`time.Time`, `uuid.UUID`: Go's zero value or
+  a nil pointer, which Go omits alike) decodes to `null`, and `null`
+  re-encodes as absent; an explicitly set zero value is sent.
+- A nil Go map and an empty one both decode to an empty `Map`; set a map
+  field to `null` to send Go a nil map.
+- Hash flooding: the engines hash number and `bigint` `Map` keys with fixed
+  functions, so a hostile map of colliding keys decodes in quadratic time.
+  Bound the input you accept from untrusted sources.
 
 ## v0.1.0
 

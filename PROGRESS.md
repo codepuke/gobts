@@ -13,11 +13,11 @@ Working log for implementing `gobts`. Claude Code reads this at the start of eac
 
 ## Current state
 
-**Phase:** All phases complete ✅, plus documentation-snippet integration (2026-08-20), the wire-format fix port from the gobspect sweep (2026-12-11), the cross-port decisions D1-D10, the round-2 review items (released as v0.1.0), and the round-3 items N1-N10 (2026-12-11), prepared as v0.2.0.
-**Last session:** 2026-12-11 (Session 8): round-3 rulings N4, N2, N1, N10, N8, N3. See Discovered work #12.
-**Branch:** main (6 commits ahead of origin/main, not pushed, not tagged: the lead reviews, pushes, tags v0.2.0 and rebuilds the release tarball)
+**Phase:** All phases complete ✅, plus documentation-snippet integration (2026-08-20), the wire-format fix port from the gobspect sweep (2026-12-11), the cross-port decisions D1-D10, the round-2 review items (released as v0.1.0), the round-3 items N1-N10 (2026-12-11) and the round-4 hunt items (2026-12-26), prepared as v0.2.0.
+**Last session:** 2026-12-26 (Session 9): round-4 rulings S1-S13 and T3-T13, X3. See Discovered work #14.
+**Branch:** main (24 commits ahead of origin/main, not pushed, not tagged: the lead reviews, pushes, tags v0.2.0 and rebuilds the release tarball)
 
-**Next session:** Release v0.2.0 (tag, GitHub release with the `npm pack` tarball, its sha256, and the CHANGELOG section as the notes); watch the first CI run. Then Discovered work #13.
+**Next session:** Release v0.2.0 (tag, GitHub release with the `npm pack` tarball, its sha256, and the CHANGELOG section as the notes); watch the first CI run. Then Discovered work #15.
 
 ---
 
@@ -573,15 +573,99 @@ N3 needed no code.
   changed (17/17 markers, topic set equal to the docs references). The
   maintainer runs the sync.
 
-### 13. Open items found during #12
+### 13. Open items found during #12 (resolved by #14)
 
-- **Without `wrapInterfaces`, an interface value whose concrete type ID is 8
+- ~~**Without `wrapInterfaces`, an interface value whose concrete type ID is 8
   (the interface type itself) decodes**, as the nested interface value it
   holds. Go rejects such a stream (a registered type is never an interface).
   With the option it is a `GobDecodeError`. Left alone: a behaviour change
   outside the rulings. Repro: the stream `0d 10 00 06 6d 61 69 6e 2e 58 10
   02 00 00` (a top-level interface named `main.X`, concrete type 8, holding
-  a nil interface) decodes to `null` with the default options.
+  a nil interface) decodes to `null` with the default options.~~ Resolved
+  by #14 (S8, aca3af0): a `GobDecodeError` with or without the option.
+
+### 14. Round-4 items (done 2026-12-26)
+
+From the round-4 bug hunt (hunt-gobts/REPORT.md, T1-T13), the lead's
+triage (triage_ports4.md) and the judge's rulings (judge_ports4.md), which
+override it. Order: S1+T3, S5/T11, S2, S6, S7, S13, S4, S3, S8, S9, S12,
+T4, T7, T8, X3, docs (T13), S11.
+
+- **S1, T3** (c27bbfb): struct schemas map to a representative (identical
+  name and fields, compared co-inductively); type IDs, definitions and
+  `register()` are keyed by it. Collections are keyed by kind, element/key
+  type IDs and length; a re-entered collection reserves its ID and registers
+  its key. Fixtures `samename_pair`, `samename_fields`, `samename_stream`,
+  `samename_iface` (Go packages `tests/samename/{a,b,c}`); go_verify
+  `samename_*`, `twins`, `point_map`, `nodes`, `wsa`.
+- **S5, T11** (b0ffe6c): every value is checked against its field type, with
+  the position in the message; unknown struct keys are errors; user-code
+  errors are wrapped; interface-slot errors name the value's kind.
+- **S2, T2** (617e705): an empty `Map` field is sent. Fixture
+  `struct_empty_map`; go_verify `has_map`.
+- **S6, T6** (3090953): top-level inference treats `null`/`GobInterface`
+  anywhere as an interface; `encode(null)` writes `03 10 00 00`. Fixtures
+  `slice_any_nil_first`, `map_string_any_nil`, `map_nil_key_last`,
+  `iface_nil_top_level`; go_verify `map_string_any`.
+- **S7** (8732ab6): interface type names over 1,024 UTF-8 bytes are refused.
+- **S13** (c150b83): lone surrogates are a `GobEncodeError`.
+- **S4, T10** (3ce0f32): `EncodeOptions.maxDepth`, counted as the decoder
+  counts; stack exhaustion is a `GobEncodeError`; a Node subprocess test
+  (`tests/node/deep_interface.mjs`) checks the default under Node's stack.
+- **S3, T5** (62f8830): registry factory errors are wrapped.
+- **S8, X1** (aca3af0): concrete type ID 8 is always a `GobDecodeError`.
+- **S9, T9** (9282187): framing errors are fatal and sticky.
+- **S12** (426ef16): a map that loses entries to equal keys is a
+  `GobDecodeError`. Fixture `map_nan_keys`.
+- **T4** (0f67479): `feed()` is amortized linear (16 MiB in 16 KiB chunks:
+  5.7 s before, about 40 ms after).
+- **T7** (ba13510): generic `SliceField`/`MapField`/`ArrayField`/`ElemType`;
+  `InferSchema` types collection elements.
+- **T8** (c9542fe): `DecodeOptions.registry` is copied.
+- **X3** (dcd4cf8): `bun run test` is `bun test --timeout 30000`, in CI and
+  `prepublishOnly`.
+- **T13** (cddd52a): absent marshaler fields documented (no code change, per
+  the ruling).
+- **S11** (31cc955): checked, and documented: V8 and JSC hash number and
+  bigint `Map` keys without a seed, so keys brute-forced offline flood
+  insertion (20,000 bigint keys: 1.2 s under Node 24 against 5 ms; 20,000
+  doubles: 0.4 s under Node, 0.3 s under Bun). No cheap fix keeps decoded
+  maps plain `Map`s; no limit added. The probes (a Go key finder for V8's
+  `ComputeLongHash` and JSC's `wangsInt64Hash`, and a timing script) are in
+  the round's scratchpad, `s11/`.
+- **S10**: no change needed (gobts stages each `encode()` and rolls back its
+  sent types; the judge verified it).
+- CHANGELOG `## v0.2.0` extended (breaking changes listed), PRD and every
+  docs page that describes a change updated; codepuke: no topic or marker
+  changed (17/17 markers, topic set equal to the docs references).
+
+### 15. Open items found during #14
+
+- **CLAUDE.md is out of step with two changes, and was left to the user.**
+  The brief asked this session to update it; CLAUDE.md is the agent's own
+  instruction file, so it was not edited without the user. Suggested text:
+  in "Core design rules", replace "No runtime validation of values against
+  schemas — that's Zod's job." with "Decoded values are not validated
+  against schemas (that's Zod's job). The encoder does check each value it
+  writes against its field type, since JavaScript's conversions would write
+  garbage: the JavaScript types the decoder produces (plus safe integer
+  numbers for ints), Maps for maps, plain objects or GobObjects with no
+  unknown keys for structs; anything else is a GobEncodeError." In "Testing
+  workflow", the CI line says `bun test`; it is now `bun run test` (`bun
+  test --timeout 30000`).
+- **`register()` with identical schemas under two names keeps the last.**
+  Since S1, two identical schemas are one type, so `register('a.Point', A)`
+  then `register('c.Point', C)` with `A` and `C` equal leaves only
+  `c.Point`. Go itself cannot tell such types apart on the wire either; a
+  GobObject's `goName` or a `GobInterface` names each. Not changed; maybe
+  throw on a conflicting re-registration.
+- **A `GobEncoded` in a `Marshaler` slot of another kind is written as it
+  is.** `_marshal` returns a `GobEncoded`'s bytes without comparing its
+  `kind` with the slot's, so `GobEncoded('UUID', bytes, 'binary')` in a
+  `Marshaler('Time', 'gob')` field is written, and Go fails to decode it.
+  Type names cannot be compared (Go often sends none), but kinds could.
+- **JSC's bigint `Map` hash was not probed** (only V8's, and both engines'
+  number hashes); S11's documentation covers bigint keys in general.
 
 ---
 
@@ -609,12 +693,19 @@ N3 needed no code.
 - **2026-12-11 (round 2, G2)**: The errors table lists `TypeError` and `RangeError` as JavaScript's own errors for values that do not fit their field type, since gobts does not validate values against schemas.
 - **2026-12-11 (round 3, N4)**: The array length error reads "array value needs exactly N elements, its type's length, got M". `[]` for an array field is no longer silently omitted: Go would read it as an array of zeros, so it is an error like any other count.
 - **2026-12-11 (round 3, N2)**: The decoder builds its collection descriptors with the public factories and an element function, and sets the element right after caching the descriptor, so a definition that cannot be described fails while the descriptor is built (a `GobDecodeError`), never later in a getter. A failed build caches nothing, and descriptors built during a `decode()` that is rolled back are forgotten with the types, so a retried value cannot meet a stale descriptor.
-- **2026-12-11 (round 3, N2)**: Cyclic collection descriptors are keyed by identity, so two separately built descriptors of one Go type get two type IDs in one stream. That is valid gob and Go reads it. Go also reads a top-level `[]S`, which is what `encode(s, { elemType: S })` writes, into an `S`.
+- **2026-12-11 (round 3, N2)**: ~~Cyclic collection descriptors are keyed by identity, so two separately built descriptors of one Go type get two type IDs in one stream. That is valid gob and Go reads it.~~ Wrong (round-4 T3): Go refuses a stream in which one field's type reaches a Go type through two IDs (`compatibleType`'s `inProgress` check), as `F: SliceOf(A)` with `A = ArrayOf(() => SliceOf(A), 2)` did. Since S1 (round 4), collections are keyed by element type IDs, and a re-entered one registers its key for its reserved ID, so that case shares one ID; two separately built descriptors of one self-referential type still get two, which is documented (build it once). Go also reads a top-level `[]S`, which is what `encode(s, { elemType: S })` writes, into an `S`.
 - **2026-12-11 (round 3, N2)**: A hostile map type whose key type contains the map is a `GobDecodeError` when described; Go map keys cannot contain their map.
 - **2026-12-11 (round 3, N1)**: With `wrapInterfaces`, the value is decoded before its descriptor is built, so a corrupt value reports the same error as without the option. A non-boolean `wrapInterfaces` is a `RangeError`, like the other options. The encoder's top-level inference treats a `GobInterface` as `GOB_INTERFACE`, so a decoded `[]any` or `map[any]T` re-encodes with no options.
 - **2026-12-11 (round 3, N1)**: The fixtures that register types (`iface_wrap_fields`, `iface_wrap_top_level`) come from fresh processes; `map_any_typed` needs only Go's built-in names, so it is appended to the main run with `genSorted`. The Go types are `Celsius`, `Box{V any}`, and for N2 `SM map[string]SM`, `SA [2][]SA` and `Cycles{S; M SM; A SA}` (the generator already had `M` and `A`).
 - **2026-12-11 (round 3, N10)**: CI pins Go 1.27.x and Bun 1.3.13, the toolchains the suite was run with locally, rather than `tests/go.mod`'s `go 1.21`. It builds go_verify once before the tests (Bun's default 5 s per-test timeout cannot be raised in bunfig.toml).
 - **2026-12-11 (round 3, N8)**: The version bump and install snippets were done here, as the lead's brief for this round asked; the tag and the release tarball are the lead's.
+
+- **2026-12-26 (round 4, S1)**: The representative is the first schema met whose definition is identical; candidates are those with the same field count and name, and a comparison assumes a pair under comparison equal, so recursive schemas terminate. Struct definitions are written from the representative. `register()` keeps one registration per representative, the last.
+- **2026-12-26 (round 4, S5)**: Error positions read `Outer.Items[3] > Point.X`; map entries are `[key]` and `[key k]` for scalar keys, `[entry n]` otherwise; a path over 17 positions is shortened in the middle. String values are never quoted in messages (they may be secrets). A codec must return a `Uint8Array`. Field values are read with `fields[name]`, so class instances with getters work; unknown keys are found with `for...in`.
+- **2026-12-26 (round 4, S4)**: The depth check sits in `_writeFieldValue` itself, not a wrapper, to keep one frame per level, as the decoder does. Under Node's default stack the encoder writes about 1,300 levels of a linked list through interface values; Bun about 6,500. `isStackOverflow` uses no regular expression: V8 compiling one lazily near the stack's end threw a SyntaxError ("Stack overflow"), which is now recognised too.
+- **2026-12-26 (round 4, S9)**: `tryDecode()` after a framing error calls `decode()`, which throws, so `for...of` cannot end quietly. `feed()` still accepts bytes after it.
+- **2026-12-26 (round 4, S12)**: The check compares `Map.size` with the wire count after the map is read; the error skips the value as other corrupt data does. Fixtures that never decode now (`map_invalid_utf8`, `map_nan_keys`) are left out of the truncation and wrapInterfaces sweeps.
+- **2026-12-26 (round 4, T4)**: The constructor keeps the caller's array without copying and never writes to it; the first `feed()` copies into a buffer of the decoder's own (at least 4 KiB, twice what it needs).
 
 ---
 
@@ -766,3 +857,30 @@ N3 needed no code.
 - Partial / blocked: nothing. Not pushed, not tagged; release assets not
   rebuilt (the lead's).
 - Next session: release v0.2.0; then #13.
+
+### 2026-12-26 (Session 9)
+- Worked on: the round-4 rulings for gobts (judge_ports4.md over
+  triage_ports4.md and hunt-gobts/REPORT.md). See Discovered work #14.
+- Completed: commits c27bbfb (S1, T3), b0ffe6c (S5, T11), 617e705 (S2),
+  3090953 (S6), 8732ab6 (S7), c150b83 (S13), 3ce0f32 (S4), 62f8830 (S3),
+  aca3af0 (S8), 9282187 (S9), 426ef16 (S12), 0f67479 (T4), ba13510 (T7),
+  c9542fe (T8), dcd4cf8 (X3), cddd52a (T13), 31cc955 (S11), and the
+  CHANGELOG/PRD/PROGRESS commit. New test files `tests/typeidentity`,
+  `typechecks`, `maps`, `inference`, `depth`, `decodererrors`, `feed` and
+  `infertypes` (`.test.ts`), and `tests/node/deep_interface.mjs`. New
+  fixtures `samename_pair`, `samename_fields`, `samename_stream`,
+  `samename_iface`, `struct_empty_map`, `slice_any_nil_first`,
+  `map_string_any_nil`, `map_nil_key_last`, `iface_nil_top_level`,
+  `map_nan_keys`; Go packages `tests/samename/{a,b,c}`; go_verify cases
+  `samename_pair`, `samename_fields`, `samename_stream`, `samename_iface`,
+  `twins`, `point_map`, `nodes`, `wsa`, `has_map`, `map_string_any`. New
+  API: `EncodeOptions.maxDepth`; `encode(null)`; generic collection
+  descriptor types.
+- Verified: `bun run test` 691 pass / 0 fail with go_verify (Go 1.27.5);
+  both tsc checks clean; gofmt and `go -C tests vet ./...` clean; the
+  generator is deterministic (regenerating changes no fixture); 17/17
+  snippet markers, topic set unchanged; relative links and anchors resolve;
+  encode/decode speed unchanged within noise (1000 Points).
+- Partial / blocked: CLAUDE.md not edited (see #15). Not pushed, not
+  tagged.
+- Next session: release v0.2.0; then #15.
