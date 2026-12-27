@@ -73,20 +73,24 @@ export interface PrimitiveField {
   readonly typeId: number;
 }
 
-export interface SliceField {
+// The collection descriptors carry their element types as type parameters,
+// for InferSchema. The defaults keep annotations such as `const S:
+// SliceField = SliceOf(() => S)` working.
+
+export interface SliceField<E extends GobFieldType = GobFieldType> {
   readonly kind: 'slice';
-  readonly elem: GobFieldType;
+  readonly elem: E;
 }
 
-export interface MapField {
+export interface MapField<K extends GobFieldType = GobFieldType, V extends GobFieldType = GobFieldType> {
   readonly kind: 'map';
-  readonly key: GobFieldType;
-  readonly elem: GobFieldType;
+  readonly key: K;
+  readonly elem: V;
 }
 
-export interface ArrayField {
+export interface ArrayField<E extends GobFieldType = GobFieldType> {
   readonly kind: 'array';
-  readonly elem: GobFieldType;
+  readonly elem: E;
   readonly length: number;
 }
 
@@ -342,14 +346,14 @@ export const GOB_DURATION = { kind: 'primitive' as const, typeId: 2 as const };
  * The explicit type is needed because TypeScript cannot infer the type of a
  * constant from an initializer that refers to the constant itself.
  */
-export type ElemType = GobFieldType | (() => GobFieldType);
+export type ElemType<E extends GobFieldType = GobFieldType> = E | (() => E);
 
 /**
  * A function returning what `get` returns, calling `get` once, the first time
  * it is called.
  */
-function once(get: () => GobFieldType): () => GobFieldType {
-  let resolved: GobFieldType | undefined;
+function once<E extends GobFieldType>(get: () => E): () => E {
+  let resolved: E | undefined;
   return () => {
     if (resolved === undefined) {
       const ft = get();
@@ -363,7 +367,7 @@ function once(get: () => GobFieldType): () => GobFieldType {
 }
 
 /** A Go slice, `[]T`. `elem` may be a function: see `ElemType`. */
-export function SliceOf(elem: ElemType): SliceField {
+export function SliceOf<E extends GobFieldType>(elem: ElemType<E>): SliceField<E> {
   if (typeof elem !== 'function') return { kind: 'slice', elem };
   const get = once(elem);
   return { kind: 'slice', get elem() { return get(); } };
@@ -373,14 +377,14 @@ export function SliceOf(elem: ElemType): SliceField {
  * A Go map, `map[K]V`. `elem` may be a function: see `ElemType`. The key may
  * not, since a Go map key cannot contain its map.
  */
-export function MapOf(key: GobFieldType, elem: ElemType): MapField {
+export function MapOf<K extends GobFieldType, V extends GobFieldType>(key: K, elem: ElemType<V>): MapField<K, V> {
   if (typeof elem !== 'function') return { kind: 'map', key, elem };
   const get = once(elem);
   return { kind: 'map', key, get elem() { return get(); } };
 }
 
 /** A Go array, `[N]T`. `elem` may be a function: see `ElemType`. */
-export function ArrayOf(elem: ElemType, length: number): ArrayField {
+export function ArrayOf<E extends GobFieldType>(elem: ElemType<E>, length: number): ArrayField<E> {
   if (typeof elem !== 'function') return { kind: 'array', elem, length };
   const get = once(elem);
   return { kind: 'array', get elem() { return get(); }, length };
