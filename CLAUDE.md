@@ -23,9 +23,9 @@ Sister library to `pygob` (Python) and `gobdotnet` (C#). These may be viewed at 
 The Full PRD lives in `PRD.md` — read it before making architectural decisions.
 
 - **Runtimes:** Node 20+, Bun 1.1+, modern browsers. Deno should work via npm specifiers.
-- **Language:** TypeScript 5.4+ with `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`.
+- **Language:** TypeScript with `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, built with TypeScript 7 (the native compiler, `typescript` ^7.1.2). The emitted `.d.ts` files typecheck for consumers on TypeScript 5.4 and later.
 - **Package manager / runner:** Bun is primary. `npm` / `pnpm` should still work for consumers.
-- **Test runner:** `bun test` (Jest-compatible API). `fast-check` for property tests. Go cross-validation via subprocess, skipped when Go is not on `PATH`.
+- **Test runner:** `bun test` (Jest-compatible API). `fast-check` 5 for property tests (`fc.assert` returns a Promise: await it in an async test). Go cross-validation via subprocess, skipped when Go is not on `PATH`.
 - **Bench:** `mitata`.
 - **Wire format version:** Go 1.22. New wire types (rare) go in minor versions.
 - **Performance target:** within 2× of `JSON.stringify` / `JSON.parse`. We do NOT compete with `msgpack-javascript` or `@bufbuild/protobuf`.
