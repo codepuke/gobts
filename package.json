@@ -60,6 +60,6 @@
     "@types/bun": "latest",
     "fast-check": "^4.7.0",
     "mitata": "^1.0.34",
-    "typescript": "^5.9.0"
+    "typescript": "^7.1.2"
   }
 }
