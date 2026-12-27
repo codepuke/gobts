@@ -510,7 +510,10 @@ describe('type inference', () => {
   });
 
   test('throws GobEncodeError for unsupported top-level type', () => {
+    // null is a nil interface (tests/inference.test.ts); undefined and a
+    // symbol have no gob type.
     const enc = new GobEncoder();
-    expect(() => enc.encode(null as unknown as bigint)).toThrow(GobEncodeError);
+    expect(() => enc.encode(undefined)).toThrow(GobEncodeError);
+    expect(() => enc.encode(Symbol('s'))).toThrow(GobEncodeError);
   });
 });

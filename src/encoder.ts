@@ -149,7 +149,12 @@ export class GobEncoder {
       return;
     }
 
-    // Infer type from value.
+    // Infer type from value. null is a nil interface, as Go's Encode(&x)
+    // writes for a nil x of type any.
+    if (value === null) {
+      this._encodeSingleton(null, GOB_INTERFACE);
+      return;
+    }
     if (typeof value === 'boolean') {
       this._encodeSingleton(value, GOB_BOOL);
       return;
@@ -958,34 +963,52 @@ export class GobEncoder {
   // Inference helpers (for encode() without schema)
   // ---------------------------------------------------------------------------
 
+  // A position holding null or a GobInterface anywhere is an interface: a
+  // decoded []any or map[any]T may hold a nil first. Otherwise the type comes
+  // from the first entry.
+
   private _inferElemType(arr: unknown[]): GobFieldType {
-    const first = arr[0];
-    if (first === undefined) throw new GobEncodeError('cannot infer element type of empty slice — provide elemType option');
-    return this._inferFieldType(first);
+    if (arr.length === 0) throw new GobEncodeError('cannot infer the element type of an empty array: pass elemType');
+    return this._inferFrom(arr, 'element', 'elemType');
   }
 
   private _inferKeyType(map: Map<unknown, unknown>): GobFieldType {
-    const first = map.keys().next().value;
-    if (first === undefined) throw new GobEncodeError('cannot infer key type of empty map — provide keyType option');
-    return this._inferFieldType(first);
+    if (map.size === 0) throw new GobEncodeError('cannot infer the key type of an empty Map: pass keyType and elemType');
+    return this._inferFrom(map.keys(), 'key', 'keyType');
   }
 
   private _inferMapElemType(map: Map<unknown, unknown>): GobFieldType {
-    const first = map.values().next().value;
-    if (first === undefined) throw new GobEncodeError('cannot infer value type of empty map — provide elemType option');
-    return this._inferFieldType(first);
+    if (map.size === 0) throw new GobEncodeError('cannot infer the value type of an empty Map: pass keyType and elemType');
+    return this._inferFrom(map.values(), 'value', 'elemType');
   }
 
-  private _inferFieldType(value: unknown): GobFieldType {
-    if (value instanceof GobInterface) return { kind: 'primitive', typeId: INTERFACE };
-    if (typeof value === 'boolean') return { kind: 'primitive', typeId: BOOL };
-    if (typeof value === 'bigint') return { kind: 'primitive', typeId: INT };
-    if (typeof value === 'number') return { kind: 'primitive', typeId: FLOAT };
-    if (typeof value === 'string') return { kind: 'primitive', typeId: STRING };
-    if (value instanceof Uint8Array) return { kind: 'primitive', typeId: BYTES };
-    if (value instanceof Complex) return { kind: 'primitive', typeId: COMPLEX };
-    throw new GobEncodeError(`cannot infer field type for ${typeof value}`);
+  private _inferFrom(values: Iterable<unknown>, what: string, option: string): GobFieldType {
+    let first: unknown;
+    let seen = false;
+    for (const v of values) {
+      if (v === null || v === undefined || v instanceof GobInterface) return GOB_INTERFACE;
+      if (!seen) {
+        first = v;
+        seen = true;
+      }
+    }
+    const ft = this._inferFieldType(first);
+    if (ft === undefined) {
+      throw new GobEncodeError(`cannot infer the ${what} type from ${describe(first)}: pass ${option}`);
+    }
+    return ft;
   }
+
+  private _inferFieldType(value: unknown): GobFieldType | undefined {
+    if (typeof value === 'boolean') return GOB_BOOL;
+    if (typeof value === 'bigint') return GOB_INT;
+    if (typeof value === 'number') return GOB_FLOAT;
+    if (typeof value === 'string') return GOB_STRING;
+    if (value instanceof Uint8Array) return GOB_BYTES;
+    if (value instanceof Complex) return GOB_COMPLEX;
+    return undefined;
+  }
+
 }
 
 /**

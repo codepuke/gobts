@@ -114,7 +114,12 @@ bare value.
 
 A nil interface is `null` in both directions, map keys included: Go's
 `map[any]int{nil: 1, "a": 2}` decodes to a `Map` whose `get(null)` is `1n`, and
-a `null` key encodes as a nil interface.
+a `null` key encodes as a nil interface. At the top level, `encode(null)` writes
+a nil interface value, as Go's `Encode(&x)` does for a nil `x` of type `any`
+(`undefined` is an error). A top-level array or `Map` whose elements, keys or
+values include a `null` or a `GobInterface` anywhere has interface elements,
+keys or values, so a decoded `[]any` or `map[any]T` re-encodes with no options;
+a bare value beside them still needs its `GobInterface`.
 
 ### Nested interfaces
 

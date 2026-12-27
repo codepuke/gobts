@@ -718,6 +718,24 @@ func main() {
 	// --- An empty map field, which Go sends, next to a nil one, which it omits ---
 	genStream(dir, "struct_empty_map", []interface{}{HasMap{M: map[string]int{}, X: 1}})
 
+	// --- Collections of interfaces whose first element, key or value is nil ---
+	// Decoded, they re-encode at the top level with no options. The README's
+	// map[any]int{nil: 1, "a": 2} also with the "a" key first (map_nil_key has
+	// nil first), so both orders Go may write are fixtures.
+	genStream(dir, "slice_any_nil_first", []interface{}{[]interface{}{nil, 1}})
+	genStream(dir, "map_string_any_nil", []interface{}{map[string]interface{}{"a": nil}})
+	genSorted(dir, "map_nil_key_last",
+		map[interface{}]int{nil: 1, "a": 2}, []string{"\x06string", "\x04\x00\x02"},
+		M{"type": "map_nil_key", "entries": []M{{"key": "a", "value": 2}, {"key": nil, "value": 1}}})
+
+	// --- A top-level nil interface: Encode(&x) for a nil x of type any ---
+	gen(dir, "iface_nil_top_level",
+		func(e *gob.Encoder) {
+			var x interface{}
+			must(e.Encode(&x))
+		},
+		M{"type": "stream", "values": []interface{}{nil}})
+
 	fmt.Println("Done generating test data.")
 }
 

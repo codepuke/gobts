@@ -749,6 +749,14 @@ func run(testName string, data []byte) {
 		}
 		writeOK(v)
 
+	case "map_string_any":
+		v, err := decode[map[string]interface{}](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		writeOK(v)
+
 	// HasMap values, with whether each map is nil: Go sends an empty map
 	// because a receiver writing to a nil one panics.
 	case "has_map":

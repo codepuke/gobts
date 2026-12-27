@@ -445,9 +445,9 @@ encode(box); // Go reads Box{V: Celsius(21.5)} back
 - A wrapped value re-encodes under the same name, with a type Go accepts. So `int(1)` and `int64(1)` keys of a `map[any]T` stay apart (each key is its own `GobInterface`), and a top-level interface value holding a struct re-encodes as an interface value, which Go can decode into an `any`.
 - A value a codec decoded (a `Date`) re-encodes only through the same codec: give the encoder the same codecs, or decode without codecs for a byte-exact round trip. A factory's output (`registry` or `register()`) re-encodes by field name, through the struct's schema, and may hold no other keys.
 - `decode()` of a top-level interface value returns the `GobInterface`, not the bare value, whatever `T` you pass.
-- At the top level, `encode()` infers `GOB_INTERFACE` for an array or `Map` whose first element or key is a `GobInterface`.
+- At the top level, `encode()` infers `GOB_INTERFACE` for an array's elements, or a `Map`'s keys or values, when any of them is `null` or a `GobInterface`, so a decoded `[]any` or `map[any]T` re-encodes with no options whatever comes first.
 
-A nil interface is `null` both ways, map keys included: Go's `map[any]int{nil: 1, "a": 2}` decodes to a `Map` whose `get(null)` is `1n`, and a `null` key encodes as a nil interface.
+A nil interface is `null` both ways, map keys included: Go's `map[any]int{nil: 1, "a": 2}` decodes to a `Map` whose `get(null)` is `1n`, and a `null` key encodes as a nil interface. At the top level, `encode(null)` writes a nil interface value, the four bytes Go's `Encode(&x)` writes for a nil `x` of type `any`; `undefined` is an error.
 
 ---
 
