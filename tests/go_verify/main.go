@@ -17,6 +17,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"gobts/tests/samename/a"
+	"gobts/tests/samename/b"
+	"gobts/tests/samename/c"
 )
 
 // --- Struct types (must match generate_testdata.go exactly) ---
@@ -132,6 +136,30 @@ type ArrVal struct {
 	A [3]int
 	B int
 }
+
+// SamePair and SameName mirror the types in generate_testdata.go that hold
+// two struct types of one name. Twins holds two types whose definitions are
+// identical (a.Point and c.Point), which may share a type ID.
+type SamePair struct {
+	A a.Pair
+	B b.Pair
+}
+type SameName struct {
+	A a.Point
+	B b.Point
+}
+type Twins struct {
+	A a.Point
+	C c.Point
+	M map[a.Point]c.Point
+}
+
+// PointMap holds one struct type as a map's key and value; Nodes holds two
+// pointers to one recursive type; WSA holds slices of the self-referential
+// SA, one field reaching it through the other's element type.
+type PointMap struct{ M map[Point]Point }
+type Nodes struct{ A, B *Node }
+type WSA struct{ G, F []SA }
 
 // --- Result type ---
 
@@ -619,6 +647,101 @@ func run(testName string, data []byte) {
 		})
 		writeOK(entries)
 
+	// --- Struct types of one name from different packages ---
+	case "samename_pair":
+		v, err := decodeAll[SamePair](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		writeOK(v)
+
+	case "samename_fields":
+		v, err := decodeAll[SameName](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		writeOK(v)
+
+	// An a.Point, then a b.Point, each a top-level value.
+	case "samename_stream":
+		dec := gob.NewDecoder(bytes.NewReader(data))
+		var p a.Point
+		var q b.Point
+		for i, dst := range []interface{}{&p, &q} {
+			if err := dec.Decode(dst); err != nil {
+				writeErr(fmt.Sprintf("decode value %d: %v", i, err))
+				return
+			}
+		}
+		writeOK([]interface{}{p, q})
+
+	// Boxes holding a.Point, b.Point or c.Point values, each V as its %T and value.
+	case "samename_iface":
+		v, err := decodeAll[Box](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		out := []map[string]interface{}{}
+		for _, b := range v {
+			out = append(out, typed(b.V))
+		}
+		writeOK(out)
+
+	// Twins values, each map as a list of entries sorted by key.
+	case "twins":
+		v, err := decodeAll[Twins](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		out := []map[string]interface{}{}
+		for _, t := range v {
+			entries := []map[string]interface{}{}
+			for k, val := range t.M {
+				entries = append(entries, map[string]interface{}{"key": k, "value": val})
+			}
+			sort.Slice(entries, func(i, j int) bool {
+				return entries[i]["key"].(a.Point).X < entries[j]["key"].(a.Point).X
+			})
+			out = append(out, map[string]interface{}{"A": t.A, "C": t.C, "M": entries})
+		}
+		writeOK(out)
+
+	// A PointMap's entries, sorted by key.
+	case "point_map":
+		v, err := decode[PointMap](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		entries := []map[string]interface{}{}
+		for k, val := range v.M {
+			entries = append(entries, map[string]interface{}{"key": k, "value": val})
+		}
+		sort.Slice(entries, func(i, j int) bool {
+			return entries[i]["key"].(Point).X < entries[j]["key"].(Point).X
+		})
+		writeOK(entries)
+
+	case "nodes":
+		v, err := decode[Nodes](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		writeOK(v)
+
+	case "wsa":
+		v, err := decode[WSA](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		writeOK(v)
+
 	// --- time.Duration field ---
 	case "struct_duration":
 		v, err := decode[EventDuration](data)
@@ -666,6 +789,9 @@ func main() {
 	gob.Register(S{})
 	gob.Register(SM{})
 	gob.Register(SA{})
+	gob.Register(a.Point{})
+	gob.Register(b.Point{})
+	gob.Register(c.Point{})
 
 	data, err := io.ReadAll(os.Stdin)
 	if err != nil {

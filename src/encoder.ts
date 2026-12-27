@@ -1,6 +1,9 @@
 import { GobWriter } from './codec.ts';
 import { GobEncodeError } from './errors.ts';
-import { Complex, GobEncoded, GobInterface, GobObject, Schema, type GobFieldType, type MarshalerKind } from './types.ts';
+import {
+  Complex, GobEncoded, GobInterface, GobObject, Schema,
+  type ArrayField, type GobFieldType, type MapField, type MarshalerKind, type SliceField,
+} from './types.ts';
 import type { Codec, CodecMap } from './decoder.ts';
 import {
   BOOL, INT, UINT, FLOAT, BYTES, STRING, COMPLEX, INTERFACE,
@@ -38,20 +41,29 @@ export interface EncodeOptions {
 export class GobEncoder {
   private readonly _outer: GobWriter;
   private readonly _codecRegistry: Map<string, Codec<unknown>>;
-  // Schema key (see _schemaKey) → assigned type ID.
-  private readonly _schemaRegistry: Map<string, number>;
-  // Keys for schemas with an empty name, which Go sends for a struct type
-  // first reached as a map key or element: one per Schema object.
-  private readonly _unnamed: WeakMap<Schema, string>;
-  // Keys for collection descriptors that contain themselves: one per object.
-  private readonly _cyclic = new WeakMap<GobFieldType, string>();
-  private _nextCyclic = 0;
-  // Collection / marshaler signature → assigned type ID.
-  private readonly _collectionRegistry: Map<string, number>;
-  // Schema name (the Go type's unqualified name, as in GobObject.type) → the
-  // name the Go side registered the type under, and its schema, for structs in
-  // interface slots.
-  private readonly _interfaceRegistry: Map<string, { readonly goName: string; readonly schema: Schema }>;
+  // Each struct schema's representative: the first schema met whose
+  // definition is identical to it (see _sameStruct). Struct type IDs,
+  // definitions and interface registrations are keyed by representative, so
+  // separately built schemas of one Go type share an ID, and same-named
+  // types with other fields (a.Point, b.Point: gob sends both as "Point")
+  // do not.
+  private _reps: WeakMap<Schema, Schema>;
+  // Representatives by field count and name: the schemas a new one may equal.
+  private _repsByShape: Map<string, Schema[]>;
+  // Representative → assigned type ID.
+  private _structIds: Map<Schema, number>;
+  // Collection descriptor → type ID, by identity: a cache, and the IDs
+  // reserved for collections met again while their element types resolve
+  // (they contain themselves, as Go's type S []S does).
+  private _collectionIds: WeakMap<GobFieldType, number>;
+  // Collections whose element types are being resolved.
+  private readonly _resolving = new Set<GobFieldType>();
+  // Collection structure (kind, element and key type IDs, length) or
+  // marshaler signature → assigned type ID.
+  private _collectionRegistry: Map<string, number>;
+  // Schema representative → the name the Go side registered the type under,
+  // and the schema given, for structs in interface slots.
+  private readonly _interfaceRegistry: Map<Schema, Registration>;
   // Type IDs whose definitions are in the stream. A type is defined exactly
   // once per stream, wherever it is first needed: Go's decoder rejects a
   // second definition ("duplicate type received").
@@ -65,13 +77,14 @@ export class GobEncoder {
   private _sentNow: number[];
 
   private _nextId: number;
-  private _nextUnnamed = 0;
 
   constructor(options?: EncodeOptions) {
     this._outer = new GobWriter();
     this._codecRegistry = new Map();
-    this._schemaRegistry = new Map();
-    this._unnamed = new WeakMap();
+    this._reps = new WeakMap();
+    this._repsByShape = new Map();
+    this._structIds = new Map();
+    this._collectionIds = new WeakMap();
     this._collectionRegistry = new Map();
     this._interfaceRegistry = new Map();
     this._sent = new Set();
@@ -183,14 +196,16 @@ export class GobEncoder {
   }
 
   /**
-   * Register a struct type for interface slots: a `GobObject` whose `type` is
-   * `schema.name` and that carries no `goName` of its own is written under
-   * `goName`, the name the Go side registered the type under
-   * (`gob.Register(Point{})` in package main registers `"main.Point"`), and
-   * with `schema` if it has none.
+   * Register a struct type for interface slots, under `goName`, the name the
+   * Go side registered the type under (`gob.Register(Point{})` in package
+   * main registers `"main.Point"`). A `GobObject` with no `goName` of its own
+   * is written under it when its schema equals `schema` (the same name and
+   * fields, see `Schema`), so same-named types from two Go packages can each
+   * have their own. A `GobObject` with no schema takes the registration whose
+   * `goName` is its own, or else the one schema registered under its `type`.
    */
   register(goName: string, schema: Schema): void {
-    this._interfaceRegistry.set(schema.name, { goName, schema });
+    this._interfaceRegistry.set(this._rep(schema), { goName, schema });
   }
 
   /** Register a codec for a marshaler type. */
@@ -208,8 +223,11 @@ export class GobEncoder {
   /** Clear all state: buffer, type registries, interface registrations. Codec registrations are preserved. */
   reset(): void {
     this._outer.reset();
-    this._schemaRegistry.clear();
-    this._collectionRegistry.clear();
+    this._reps = new WeakMap();
+    this._repsByShape = new Map();
+    this._structIds = new Map();
+    this._collectionIds = new WeakMap();
+    this._collectionRegistry = new Map();
     this._interfaceRegistry.clear();
     this._sent.clear();
     this._nextId = FIRST_USER_ID;
@@ -258,12 +276,15 @@ export class GobEncoder {
     this._sent.add(id);
     this._sentNow.push(id);
 
+    // A struct type is defined by its representative, the schema its ID
+    // was assigned for.
+    const def: GobFieldType = ft.kind === 'struct' ? this._rep(ft.schema) : ft;
     buf.writeInt(BigInt(-id));
-    this._writeWireType(buf, id, ft);
+    this._writeWireType(buf, id, def);
     this._flush(writer, buf);
 
-    if (ft.kind === 'struct') {
-      for (const [, fieldType] of ft.schema.fields) this._sendType(writer, buf, fieldType);
+    if (def.kind === 'struct') {
+      for (const [, fieldType] of def.schema.fields) this._sendType(writer, buf, fieldType);
     } else if (ft.kind === 'slice' || ft.kind === 'array') {
       this._sendType(writer, buf, ft.elem);
     } else if (ft.kind === 'map') {
@@ -318,8 +339,20 @@ export class GobEncoder {
   }
 
   private _writeStructPayload(out: GobWriter, value: Record<string, unknown> | GobObject, schema: Schema): void {
-    // A decoded struct nested in another arrives as a GobObject.
-    const fields = value instanceof GobObject ? value.fields : value;
+    // A decoded struct nested in another arrives as a GobObject. One that
+    // carries a schema must be of the slot's type.
+    let fields: Readonly<Record<string, unknown>>;
+    if (value instanceof GobObject) {
+      const own = value.schema;
+      if (own !== undefined && own !== schema && this._rep(own) !== this._rep(schema)) {
+        throw new GobEncodeError(
+          `a GobObject of type "${value.type}" whose schema differs from its slot's struct type "${schema.name}" (another name, or other fields): build it with the slot's schema`,
+        );
+      }
+      fields = value.fields;
+    } else {
+      fields = value;
+    }
     let prevField = -1;
     for (let i = 0; i < schema.fields.length; i++) {
       const [fieldName, fieldType] = schema.fields[i]!;
@@ -511,10 +544,14 @@ export class GobEncoder {
       }
     } else if (value instanceof GobObject) {
       // The object's own schema and name come first: a decoded struct carries
-      // both, and needs no registration. Then the registry, then the bare
-      // type name.
-      const registered = this._interfaceRegistry.get(value.type);
-      const schema = value.schema ?? registered?.schema;
+      // both, and needs no registration. Then the registration for its
+      // schema, or, for an object with none, the one for its goName or its
+      // type name. Last the bare type name.
+      let schema = value.schema;
+      const registered = schema !== undefined
+        ? this._interfaceRegistry.get(this._rep(schema))
+        : this._registrationFor(value);
+      schema ??= registered?.schema;
       if (schema === undefined) {
         throw new GobEncodeError(
           `interface field: GobObject "${value.type}" has no schema. Pass one to its constructor, call encoder.register(goName, schema) with a schema named "${value.type}", or wrap the value in a GobInterface.`,
@@ -555,6 +592,23 @@ export class GobEncoder {
       this._writers.pop();
     }
     this._flush(out, data);
+  }
+
+  /**
+   * The registration for a `GobObject` that carries no schema: the one under
+   * its `goName`, or else the one schema registered under its type name. Two
+   * same-named schemas registered make the type name ambiguous.
+   */
+  private _registrationFor(value: GobObject): Registration | undefined {
+    const all = [...this._interfaceRegistry.values()];
+    if (value.goName !== undefined) return all.find(r => r.goName === value.goName);
+    const named = all.filter(r => r.schema.name === value.type);
+    if (named.length > 1) {
+      throw new GobEncodeError(
+        `interface field: GobObject "${value.type}" has no schema, and ${named.length} registered schemas are named "${value.type}" (registered as ${named.map(r => JSON.stringify(r.goName)).join(', ')}): pass the GobObject a schema or a goName`,
+      );
+    }
+    return named[0];
   }
 
   // ---------------------------------------------------------------------------
@@ -609,50 +663,137 @@ export class GobEncoder {
     if (f.kind === 'primitive') return f.typeId;
     if (f.kind === 'semantic') return this._typeIdOf(f.wire);
     if (f.kind === 'struct') return this._structTypeId(f.schema);
-    if (f.kind === 'slice' || f.kind === 'array') return this._collectionTypeId(this._typeSignature(f), f.elem, null);
-    if (f.kind === 'map') return this._collectionTypeId(this._typeSignature(f), f.elem, f.key);
+    if (f.kind === 'slice' || f.kind === 'array' || f.kind === 'map') return this._collectionTypeId(f);
     if (f.kind === 'marshaler') return this._marshalerTypeId(f.typeName, f.marshalerKind);
 
     throw new GobEncodeError(`_typeIdOf: unsupported field type kind "${(f as {kind:string}).kind}"`);
   }
 
   /**
-   * A struct type is identified by its schema's name, so separately built
-   * schemas of one Go type share a type ID. Unnamed schemas are told apart
-   * by identity: their name says nothing.
+   * A struct type gets its ID before its fields' types do, as in Go, so a
+   * field that leads back to the struct finds it.
    */
-  private _schemaKey(schema: Schema): string {
-    if (schema.name !== '') return schema.name;
-    let key = this._unnamed.get(schema);
-    if (key === undefined) {
-      // Starts with a character no Go type name can.
-      key = `#${this._nextUnnamed++}`;
-      this._unnamed.set(schema, key);
-    }
-    return key;
-  }
-
   private _structTypeId(schema: Schema): number {
-    const key = this._schemaKey(schema);
-    const existing = this._schemaRegistry.get(key);
+    const rep = this._rep(schema);
+    const existing = this._structIds.get(rep);
     if (existing !== undefined) return existing;
     const typeId = this._nextId++;
-    this._schemaRegistry.set(key, typeId);
-    for (const [, fieldType] of schema.fields) this._typeIdOf(fieldType);
+    this._structIds.set(rep, typeId);
+    for (const [, fieldType] of rep.fields) this._typeIdOf(fieldType);
     return typeId;
   }
 
   /**
-   * A collection type gets its ID before its element type does, as in Go, so
-   * an element that leads back to the collection (`type S []S`) finds it.
+   * The representative of a struct schema: the first schema met whose
+   * definition is identical, or the schema itself.
    */
-  private _collectionTypeId(sig: string, elemType: GobFieldType, keyType: GobFieldType | null): number {
-    const existing = this._collectionRegistry.get(sig);
-    if (existing !== undefined) return existing;
-    const typeId = this._nextId++;
-    this._collectionRegistry.set(sig, typeId);
-    this._typeIdOf(elemType);
-    if (keyType !== null) this._typeIdOf(keyType);
+  private _rep(schema: Schema): Schema {
+    const known = this._reps.get(schema);
+    if (known !== undefined) return known;
+    const shape = `${schema.fields.length}:${schema.name}`;
+    let candidates = this._repsByShape.get(shape);
+    if (candidates === undefined) {
+      candidates = [];
+      this._repsByShape.set(shape, candidates);
+    }
+    for (const c of candidates) {
+      if (this._sameStruct(schema, c, new Map())) {
+        this._reps.set(schema, c);
+        return c;
+      }
+    }
+    candidates.push(schema);
+    this._reps.set(schema, schema);
+    return schema;
+  }
+
+  /**
+   * Whether two struct schemas produce the same definition: the same name
+   * (empty included), the same field names in the same order, and field
+   * types the same by `_sameType`. A pair already under comparison counts as
+   * equal (`assumed`), so recursive types compare in finite time.
+   */
+  private _sameStruct(a: Schema, b: Schema, assumed: Map<object, Set<object>>): boolean {
+    if (a === b) return true;
+    const ra = this._reps.get(a);
+    const rb = this._reps.get(b);
+    if (ra !== undefined && rb !== undefined) return ra === rb;
+    if (a.name !== b.name || a.fields.length !== b.fields.length) return false;
+    if (assume(assumed, a, b)) return true;
+    for (let i = 0; i < a.fields.length; i++) {
+      const [na, ta] = a.fields[i]!;
+      const [nb, tb] = b.fields[i]!;
+      if (na !== nb || !this._sameType(ta, tb, assumed)) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Whether two field types are the same wire type: primitives by type ID, a
+   * semantic type as its wire type, marshalers by type name and kind, structs
+   * by `_sameStruct`, collections by kind, length and element and key types.
+   */
+  private _sameType(x: GobFieldType, y: GobFieldType, assumed: Map<object, Set<object>>): boolean {
+    while (x.kind === 'semantic') x = x.wire;
+    while (y.kind === 'semantic') y = y.wire;
+    if (x === y) return true;
+    switch (x.kind) {
+      case 'primitive':
+        return y.kind === 'primitive' && x.typeId === y.typeId;
+      case 'marshaler':
+        return y.kind === 'marshaler' && x.typeName === y.typeName && x.marshalerKind === y.marshalerKind;
+      case 'struct':
+        return y.kind === 'struct' && this._sameStruct(x.schema, y.schema, assumed);
+      case 'slice':
+        return y.kind === 'slice' && (assume(assumed, x, y) || this._sameType(x.elem, y.elem, assumed));
+      case 'array':
+        return y.kind === 'array' && x.length === y.length &&
+          (assume(assumed, x, y) || this._sameType(x.elem, y.elem, assumed));
+      case 'map':
+        return y.kind === 'map' && (assume(assumed, x, y) ||
+          (this._sameType(x.key, y.key, assumed) && this._sameType(x.elem, y.elem, assumed)));
+    }
+    return false;
+  }
+
+  /**
+   * A collection type is identified by its kind, its element and key types'
+   * IDs and its length, as Go identifies an unnamed type, so separately
+   * built descriptors of one Go type share an ID. A collection met again
+   * while its own element type resolves contains itself (`type S []S`): it
+   * gets its ID there, as in Go, and keeps it by identity, and its structure
+   * is then registered for that ID too, so another descriptor of the same
+   * type reached through it (the field type `SliceOf(A)` for an `A` whose
+   * element is `SliceOf(A)`) gets the same ID.
+   */
+  private _collectionTypeId(f: SliceField | ArrayField | MapField): number {
+    const known = this._collectionIds.get(f);
+    if (known !== undefined) return known;
+    if (this._resolving.has(f)) {
+      const reserved = this._nextId++;
+      this._collectionIds.set(f, reserved);
+      return reserved;
+    }
+    this._resolving.add(f);
+    let key: string;
+    try {
+      if (f.kind === 'slice') key = `slice:${this._typeIdOf(f.elem)}`;
+      else if (f.kind === 'array') key = `array:${this._typeIdOf(f.elem)}:${f.length}`;
+      else key = `map:${this._typeIdOf(f.key)}:${this._typeIdOf(f.elem)}`;
+    } finally {
+      this._resolving.delete(f);
+    }
+    const reserved = this._collectionIds.get(f);
+    if (reserved !== undefined) {
+      if (!this._collectionRegistry.has(key)) this._collectionRegistry.set(key, reserved);
+      return reserved;
+    }
+    let typeId = this._collectionRegistry.get(key);
+    if (typeId === undefined) {
+      typeId = this._nextId++;
+      this._collectionRegistry.set(key, typeId);
+    }
+    this._collectionIds.set(f, typeId);
     return typeId;
   }
 
@@ -845,46 +986,6 @@ export class GobEncoder {
     if (value instanceof Complex) return { kind: 'primitive', typeId: COMPLEX };
     throw new GobEncodeError(`cannot infer field type for ${typeof value}`);
   }
-
-  // ---------------------------------------------------------------------------
-  // Collection signature strings
-  // ---------------------------------------------------------------------------
-
-  /**
-   * A string naming a field type, equal for separately built descriptors of
-   * one Go type, which then share a type ID. A collection met again while its
-   * own signature is being built contains itself (`type S []S`), and is named
-   * by identity there, like an unnamed schema: so the signature is finite,
-   * and it differs between separately built cyclic descriptors.
-   */
-  private _typeSignature(ft: GobFieldType, open?: Set<GobFieldType>): string {
-    const f = ft as GobFieldType;
-    if (f.kind === 'primitive') return String(f.typeId);
-    if (f.kind === 'semantic') return this._typeSignature(f.wire, open);
-    if (f.kind === 'struct') return `s:${this._schemaKey(f.schema)}`;
-    if (f.kind === 'marshaler') return `m:${f.marshalerKind}:${f.typeName}`;
-    if (f.kind !== 'slice' && f.kind !== 'array' && f.kind !== 'map') return 'unknown';
-    if (open?.has(f)) return this._cyclicKey(f);
-    const inner = open ?? new Set<GobFieldType>();
-    inner.add(f);
-    let sig: string;
-    if (f.kind === 'slice') sig = `slice:${this._typeSignature(f.elem, inner)}`;
-    else if (f.kind === 'array') sig = `array:${this._typeSignature(f.elem, inner)}:${f.length}`;
-    else sig = `map:${this._typeSignature(f.key, inner)}:${this._typeSignature(f.elem, inner)}`;
-    inner.delete(f);
-    return sig;
-  }
-
-  /** The identity key of a collection descriptor that contains itself. */
-  private _cyclicKey(ft: GobFieldType): string {
-    let key = this._cyclic.get(ft);
-    if (key === undefined) {
-      // Starts with a character no other signature can.
-      key = `@${this._nextCyclic++}`;
-      this._cyclic.set(ft, key);
-    }
-    return key;
-  }
 }
 
 /**
@@ -895,6 +996,28 @@ function checkArrayLength(arr: readonly unknown[], length: number): void {
   if (arr.length !== length) {
     throw new GobEncodeError(`array value needs exactly ${length} elements, its type's length, got ${String(arr.length)}`);
   }
+}
+
+/** A struct type registered for interface slots. */
+interface Registration {
+  readonly goName: string;
+  readonly schema: Schema;
+}
+
+/**
+ * Records that `x` and `y` are under comparison, and returns whether they
+ * already were: a pair met again inside its own comparison counts as equal.
+ */
+function assume(assumed: Map<object, Set<object>>, x: object, y: object): boolean {
+  let with_ = assumed.get(x);
+  if (with_ === undefined) {
+    with_ = new Set();
+    assumed.set(x, with_);
+  } else if (with_.has(y)) {
+    return true;
+  }
+  with_.add(y);
+  return false;
 }
 
 /** The error for a GobObject the encoder has no schema for: one constructed without one. */

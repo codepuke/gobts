@@ -18,6 +18,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"gobts/tests/samename/a"
+	"gobts/tests/samename/b"
 )
 
 // --- Struct types used as test data ---
@@ -181,6 +184,17 @@ type ArrPtr struct {
 type ArrVal struct {
 	A [3]int
 	B int
+}
+
+// SamePair and SameName hold two struct types of one name from different
+// packages, which gob sends under the same bare name ("Pair", "Point").
+type SamePair struct {
+	A a.Pair
+	B b.Pair
+}
+type SameName struct {
+	A a.Point
+	B b.Point
 }
 
 // M is a convenience alias for building JSON sidecar maps.
@@ -683,6 +697,18 @@ func main() {
 	}
 	genFresh(dir, "iface_wrap_top_level", "iface_wrap_top_level", M{"type": "iface_typed", "values": topTyped})
 
+	// --- Struct types of one name from different packages ---
+	// gob sends a type's bare name, so a.Pair and b.Pair both arrive as
+	// "Pair", and a.Point and b.Point as "Point", each with other fields. A
+	// re-encoded stream must keep each type's own ID and definition: in one
+	// struct, as top-level values, and in interface values (registered under
+	// their full names, so from a fresh process).
+	genStream(dir, "samename_pair", []interface{}{SamePair{A: a.Pair{X: 1, Y: 2}, B: b.Pair{Y: 3, X: 4}}})
+	genStream(dir, "samename_fields", []interface{}{SameName{A: a.Point{X: 7}, B: b.Point{Name: "seven"}}})
+	genStream(dir, "samename_stream", []interface{}{a.Point{X: 7}, b.Point{Name: "seven"}})
+	genFresh(dir, "samename_iface", "samename_iface",
+		M{"type": "stream", "values": sameNameBoxes()})
+
 	fmt.Println("Done generating test data.")
 }
 
@@ -749,6 +775,12 @@ func ifaceWrapTopLevel() []interface{} {
 		Box{V: int64(-1)},
 		S{nil, S{nil}},
 	}
+}
+
+// sameNameBoxes are two Boxes holding struct types of one name, a.Point and
+// b.Point.
+func sameNameBoxes() []interface{} {
+	return []interface{}{Box{V: a.Point{X: 7}}, Box{V: b.Point{Name: "seven"}}}
 }
 
 // typed is an interface value's Go type and value, for a sidecar.
@@ -822,6 +854,10 @@ func writeFresh(mode string) {
 	case "iface_wrap_top_level":
 		registerWrapTypes()
 		buf.Write(encodeChecked(ifaceWrapTopLevel(), true))
+	case "samename_iface":
+		gob.Register(a.Point{})
+		gob.Register(b.Point{})
+		buf.Write(encodeChecked(sameNameBoxes(), false))
 	case "zero_value_budget_fits":
 		must(enc.Encode(make([]Wide300, wide300Fits)))
 	case "zero_value_budget_exceeds":

@@ -42,6 +42,18 @@ bytes with no type definition and no byte-count prefix of its own.
 
 :::examples nested-struct
 
+## Type identity
+
+The encoder gives two schemas one type ID, and writes one definition, exactly
+when they define the same type on the wire: the same name, and the same field
+names in the same order with the same field types. A schema built twice, by a
+helper or decoded next to one of your own, is therefore one type, as Go needs:
+it refuses a stream in which one field's type reaches a Go type through two
+type IDs. Two Go types that share a bare name but not their fields stay two
+types, which matters because gob sends a struct's bare name: `a.Point` and
+`b.Point` both arrive as `"Point"`. Slices, maps and arrays are identified by
+their kind, length, and element and key types.
+
 ## Recursive types
 
 A Go struct can contain itself through a pointer (`Next *Node`), a slice or a
@@ -93,9 +105,14 @@ const bytes = encode([[], [[]]], { elemType: S }); // an S at the top level
 ```
 
 A map's key type cannot be a function, since a Go map key cannot contain its
-map. The encoder gives a collection its type ID before its element type, as Go
-does. A struct decoded from Go that holds such a type has a schema that
+map. A struct decoded from Go that holds such a type has a schema that
 describes it the same way, so it re-encodes as it is.
+
+Build each such type once and reuse the constant. Two descriptors of one
+self-referential type, built separately, get two type IDs, which Go refuses
+when one field's type reaches the type through both. A fresh `SliceOf(A)` for
+the `A` above is fine: it is reached through `A`'s own element, whose ID it
+shares.
 
 ## Deriving TypeScript types
 

@@ -130,6 +130,8 @@ const TagsSchema = new Schema('TagsContainer', {
 });
 ```
 
+Two schemas are one Go type to the encoder, sharing one type ID and one definition, exactly when they define the same type on the wire: the same name, and the same field names in the same order with the same field types. So a schema built twice (by a helper, or a decoded one next to your own) is one type, while two Go types that share a bare name but not their fields (`a.Point` and `b.Point`, which gob sends as `"Point"` both) stay two. Slices, maps and arrays are identified by their kind, length, and element and key types.
+
 ### Field type constants and factories
 
 ```ts
@@ -187,7 +189,7 @@ const A: ArrayField = ArrayOf(() => SliceOf(A), 2);   // type A [2][]A
 encode([[], [[]]], { elemType: S }); // an S at the top level
 ```
 
-A decoded struct holding such a type has a schema that describes it the same way, so it re-encodes as it is.
+A decoded struct holding such a type has a schema that describes it the same way, so it re-encodes as it is. Build each such type once and reuse the constant: two descriptors of one self-referential type, built separately, get two type IDs, which Go refuses when one field's type reaches the type through both. A fresh `SliceOf(A)` for the `A` above is fine, since it is reached through `A`'s own element.
 
 ---
 
@@ -380,11 +382,16 @@ matched by.
 > exact string, register the unqualified name instead.
 
 Note the asymmetry with the encoder: `encoder.register(goName, schema)` writes
-`goName` into the interface header for every `GobObject` whose `type` is
-`schema.name`, so it must be the **qualified** name that the Go decoder expects
-(`"*main.Point"` after `gob.Register(&Point{})`). A decoded struct needs no
-registration: it carries the name it arrived under as `goName`, and the encoder
-writes that first, then the registered name, then the bare type name.
+`goName` into the interface header for every `GobObject` whose schema is the
+same type as `schema` (the same name and fields, see [Schemas](#schemas)), so it
+must be the **qualified** name that the Go decoder expects (`"*main.Point"`
+after `gob.Register(&Point{})`). Same-named types from two packages can each be
+registered under their own name. A `GobObject` built without a schema takes the
+registration whose name is its `goName`, or else the one schema registered under
+its `type`; with two schemas of that name registered, that is a
+`GobEncodeError`, and the object needs a schema or a `goName`. A decoded struct
+needs no registration: it carries the name it arrived under as `goName`, and the
+encoder writes that first, then the registered name, then the bare type name.
 
 ### Encoding any value into an interface: `GobInterface`
 

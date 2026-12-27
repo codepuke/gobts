@@ -410,7 +410,7 @@ export class GobInterface {
 }
 ```
 
-The encoder writes the name, sends the definitions the type needs (inside the value, as Go does), then the concrete value: a struct's fields directly, anything else as a singleton (a zero delta, then the value, sent even when zero). A `GobObject` works for structs too: the encoder writes its `goName`, else the name its type (`schema.name`) is registered under with `encoder.register()`, else its bare type name, and uses its own schema, else the registered one. Go pre-registers the basic types and slices of them, not maps: a Go reader must `gob.Register(map[string]int{})`. By default the decoder returns interface values unwrapped; a struct's `GobObject` keeps the name as `goName`. With `DecodeOptions.wrapInterfaces` it returns each non-nil interface value (field, element, map key or value, top-level value) as a `GobInterface` whose `goName` is the name as sent and whose `type` is the descriptor the decoder builds for the concrete wire type, once per type ID: the struct's `Schema` (shared with `GobObject.schema`), a `GOB_*` constant, `Marshaler(name, kind)`, or `SliceOf`/`ArrayOf`/`MapOf`. A wrapped value re-encodes under the same name. A concrete type that is the interface type itself is then a `GobDecodeError`.
+The encoder writes the name, sends the definitions the type needs (inside the value, as Go does), then the concrete value: a struct's fields directly, anything else as a singleton (a zero delta, then the value, sent even when zero). A `GobObject` works for structs too: the encoder writes its `goName`, else the name its schema's type is registered under with `encoder.register()` (for an object without a schema, the registration under its `goName`, else the only one for its type name), else its bare type name, and uses its own schema, else the registered one. Go pre-registers the basic types and slices of them, not maps: a Go reader must `gob.Register(map[string]int{})`. By default the decoder returns interface values unwrapped; a struct's `GobObject` keeps the name as `goName`. With `DecodeOptions.wrapInterfaces` it returns each non-nil interface value (field, element, map key or value, top-level value) as a `GobInterface` whose `goName` is the name as sent and whose `type` is the descriptor the decoder builds for the concrete wire type, once per type ID: the struct's `Schema` (shared with `GobObject.schema`), a `GOB_*` constant, `Marshaler(name, kind)`, or `SliceOf`/`ArrayOf`/`MapOf`. A wrapped value re-encodes under the same name. A concrete type that is the interface type itself is then a `GobDecodeError`.
 
 ### Type Inference: `InferSchema<S>`
 
@@ -818,9 +818,10 @@ Using a scoped `GobReader` on the message slice gives us bounds-checking for fre
 
 **Type registries:**
 
-- `Map<string, number>` — schema name → type ID.
-- `Map<string, number>` — collection signature → type ID, keyed by a canonical string form of the collection structure (e.g., `"slice:2"` for `[]int`, `"map:6:2"` for `map[string]int`).
-- `Map<string, { goName: string; schema: Schema }>` — interface concrete-type registry, keyed by schema name (which is `GobObject.type`).
+- `WeakMap<Schema, Schema>` — each struct schema's representative: the first schema met whose definition is identical (same name, empty included; same field names in the same order; field types equal by the same rule, compared co-inductively so recursive types terminate: primitives by ID, semantic types by their wire type, marshalers by name and kind, collections by kind, length and element types). Candidates are the representatives with the same name and field count. Two schemas share a type ID exactly when they share a representative, so `a.Point{X int}` and `b.Point{Name string}` (both sent as `"Point"`) get two IDs, and a schema built twice gets one.
+- `Map<Schema, number>` — representative → type ID. A struct gets its ID before its fields' types.
+- `Map<string, number>` — collection key → type ID: the kind, the element and key type IDs, and the length (e.g., `"slice:2"` for `[]int`, `"map:6:2"` for `map[string]int`), as Go identifies an unnamed type. A collection met again while its element types resolve contains itself (`type S []S`): it gets its ID there, kept by identity, and its key is then registered for the same ID, so another descriptor of that type reached through it shares the ID. Two separately built descriptors of one self-referential type are not merged.
+- `Map<Schema, { goName: string; schema: Schema }>` — interface concrete-type registry, keyed by representative. A `GobObject` with no schema takes the registration under its `goName`, else the only one whose schema is named its `type` (two are ambiguous: `GobEncodeError`).
 - `nextId = FIRST_USER_ID` (65).
 
 **Message emission:** build each message's payload into a `GobWriter`, then prefix `uint length`. This avoids pre-computing the length.
@@ -1008,7 +1009,7 @@ Go's `firstUserId` is 64, and Go gives its first user type ID 64; this encoder s
 
 ### 8. Type Definition Idempotency
 
-Track schema names and collection signatures in registries. The same schema used twice emits ONE type def. Duplicates cause "gob: duplicate type received" from Go.
+Track struct representatives and collection keys in registries. The same schema used twice, or two identical schemas, emit ONE type def. Duplicates cause "gob: duplicate type received" from Go. Keying structs by name alone is wrong: Go sends a struct's bare name, so two Go types of one name (from two packages) would share an ID and one of them would be written against the other's fields.
 
 ### 9. Collection Type Registry Uses Structural Signature
 

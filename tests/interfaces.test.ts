@@ -177,17 +177,23 @@ describe('structs from interface slots keep their Go name', () => {
     expect(roundTripName(new GobEncoder(), new GobObject('Point', { X: 1n }, Point))).toBe('Point');
   });
 
-  test('register() is keyed by the schema name, and the object\'s own schema comes first', () => {
+  test('register() is keyed by the schema\'s type, and the object\'s own schema comes first', () => {
     const enc = new GobEncoder();
     enc.register('main.Point', Point);
     // A GobObject named by the Go name is not the registered type.
     expect(() => enc.encode({ V: new GobObject('main.Point', { X: 1n }) }, { schema: Box })).toThrow(GobEncodeError);
-    // The object's schema wins over the registered one.
+    // The object's schema wins over the registered one, and a schema with
+    // other fields is another Go type, so the registered name is not its.
     const Wide = new Schema('Point', { X: GOB_INT, Y: GOB_INT, Z: GOB_INT });
     enc.encode({ V: new GobObject('Point', { X: 1n, Z: 3n }, Wide) }, { schema: Box });
     const v = new GobDecoder(enc.bytes()).decode<GobObject>().get('V') as GobObject;
     expect(v.keys()).toEqual(['X', 'Y', 'Z']);
-    expect(v.goName).toBe('main.Point');
+    expect(v.goName).toBe('Point');
+    // An equal schema built separately is the registered type.
+    const again = new GobEncoder();
+    again.register('main.Point', Point);
+    expect(roundTripName(again, new GobObject('Point', { X: 1n }, new Schema('Point', { X: GOB_INT, Y: GOB_INT }))))
+      .toBe('main.Point');
   });
 
   test('an unnamed GobObject with no goName is a GobEncodeError, not a nil interface', () => {

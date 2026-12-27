@@ -15,7 +15,10 @@ definition travels inline in the stream. Encoding one needs the name the Go
 side registered the type under. A struct decoded from an interface slot keeps
 that name as `GobObject.goName`, so it re-encodes as it is. For a struct of
 your own, `encoder.register(goName, schema)` supplies it for every `GobObject`
-whose `type` is the schema's name.
+whose schema is the same type as `schema`: the same name and fields, so
+same-named types from two packages can each have their own. A `GobObject`
+built without a schema takes the registration under its `goName`, or else the
+one schema registered under its `type`.
 
 :::examples interface-values
 

@@ -1,0 +1,13 @@
+{
+  "type": "stream",
+  "values": [
+    {
+      "A": {
+        "X": 7
+      },
+      "B": {
+        "Name": "seven"
+      }
+    }
+  ]
+}
