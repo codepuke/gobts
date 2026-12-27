@@ -187,6 +187,21 @@ map.
 
 :::examples zero-fields-omitted
 
+Marshaler fields (`time.Time`, `uuid.UUID`, any `GobEncoder` or
+`BinaryMarshaler` type) are absent in two cases Go treats alike: when the value
+is zero (`IsZero()`, as Go's zero time is) and when it is a nil pointer. The
+wire cannot tell them apart, so an absent marshaler field decodes to `null`,
+with a codec or without one, and `null` re-encodes as an absent field, which Go
+reads back as it was. Read such fields with optional chaining:
+
+```ts
+const created = (event.get('CreatedAt') as Date | null)?.toISOString();
+```
+
+A zero value you set yourself, such as Go's zero time as a `Date`, is sent
+where Go would omit it. Go reads it back as the same zero value, so this is
+harmless.
+
 ## Wire format notes
 
 These are the behaviours most likely to surprise you when comparing output

@@ -95,8 +95,8 @@ obj.get('Y');                          // -7n
 | `map[K]V` | `Map<K, V>` | Preserves non-string key types. A nil Go map (or nil `*map`) and an empty one both decode to an empty `Map`, and re-encode as an empty map, so Go reads a non-nil map back. Set the field to `null` to send Go a nil map |
 | `struct` | `GobObject` | Or typed plain object with a registered factory |
 | `interface{}` | `unknown` | Concrete value embedded in stream; a `GobInterface` with `wrapInterfaces` |
-| `time.Time` | `Date` | With `DEFAULT_CODECS`; ms precision, UTC only |
-| `uuid.UUID` | `string` | Canonical hyphenated lowercase |
+| `time.Time` | `Date` | With `DEFAULT_CODECS`; ms precision, UTC only. An absent field (Go's zero time, or a nil `*time.Time`, which Go omits alike) decodes to `null`, and `null` re-encodes as absent: see [Absent marshaler fields](#absent-marshaler-fields) |
+| `uuid.UUID` | `string` | Canonical hyphenated lowercase. Absent (the zero UUID, or nil) decodes to `null`, as for `time.Time` |
 | `time.Duration` | `bigint` | Nanoseconds, via `GOB_DURATION` |
 
 ---
@@ -492,6 +492,16 @@ const NanoTimeCodec: Codec<{ seconds: bigint; nanos: number }> = {
   encode(value) { /* write 15-byte format */ },
 };
 ```
+
+### Absent marshaler fields
+
+Go omits a struct field of a marshaler type (`time.Time`, `uuid.UUID`, any `GobEncoder` or `BinaryMarshaler`) when its value is zero (`IsZero()`: Go's zero time, the zero UUID) and when it is a nil pointer, alike, so the wire cannot tell the two apart. Such an absent field decodes to `null`, with a codec or without one, and `null` re-encodes as an absent field, which Go reads back as it was. Read such fields with optional chaining:
+
+```ts
+const created = (event.get('CreatedAt') as Date | null)?.toISOString();
+```
+
+A zero value you set yourself, such as Go's zero time as a `Date`, is sent where Go would omit it. Go reads it back as the same zero value, so this is harmless.
 
 ### UuidCodec compatibility
 
