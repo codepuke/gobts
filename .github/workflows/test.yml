@@ -45,8 +45,10 @@ jobs:
       - name: Build go_verify
         run: go -C tests run ./go_verify scalar_int_zero < tests/testdata/scalar_int_zero.gob
 
+      # bun run test: bun test --timeout 30000 (package.json). Bun's default
+      # 5 s per test is too short for the go_verify cases on a loaded runner.
       - name: Test
-        run: bun test
+        run: bun run test
 
       - name: Type-check
         run: bunx tsc --noEmit

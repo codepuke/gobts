@@ -752,7 +752,7 @@ Run benchmarks: `bun bench/index.bench.ts`
 ## Development
 
 ```sh
-bun test                          # run all tests
+bun run test                      # run all tests (bun test --timeout 30000, as CI does)
 bun test tests/decoder.test.ts    # one file
 bunx tsc --noEmit                 # type-check only
 bun run build                     # compile to dist/, the package's entry points

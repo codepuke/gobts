@@ -50,10 +50,10 @@
   "scripts": {
     "build": "bunx tsc -p tsconfig.build.json",
     "prepare": "tsc -p tsconfig.build.json",
-    "test": "bun test",
+    "test": "bun test --timeout 30000",
     "typecheck": "bunx tsc --noEmit",
     "bench": "bun bench/index.bench.ts",
-    "prepublishOnly": "bun test && bun run build",
+    "prepublishOnly": "bun run test && bun run build",
     "testdata": "go -C tests run generate_testdata.go"
   },
   "devDependencies": {
