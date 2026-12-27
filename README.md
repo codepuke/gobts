@@ -311,7 +311,7 @@ A Go `string` may hold any bytes, but a JavaScript string holds UTF-16 text. By 
 const value = decode(bytes, { stringErrors: 'replace' });
 ```
 
-`'replace'` decodes invalid sequences as U+FFFD, losing the original bytes, so two distinct Go strings can decode equal and collapse into one key of a `Map`. To move arbitrary bytes between Go and TypeScript intact, use `[]byte` (`Uint8Array`) on both sides. A leading byte-order mark (U+FEFF) is part of the string and is kept.
+`'replace'` decodes invalid sequences as U+FFFD, losing the original bytes, so two distinct Go strings can decode equal (as map keys, a `GobDecodeError`, since entries would be lost). To move arbitrary bytes between Go and TypeScript intact, use `[]byte` (`Uint8Array`) on both sides. A leading byte-order mark (U+FEFF) is part of the string and is kept.
 
 ---
 
@@ -701,7 +701,7 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&p)
 - **No async API.** Use `decoder.feed()` inside a chunk loop for streaming over WebSockets or Node streams.
 - **A top-level array's length is not preserved.** `[3]int` decodes to `bigint[]` of length 3, which re-encodes as a slice; pass `arrayLength: 3` to `encode()` to restore wire fidelity. An array in a decoded struct keeps its length in the struct's schema.
 - **Map ordering is non-deterministic** in Go. Byte-level comparison of map-containing gob streams is unreliable: decode and compare structurally.
-- **Distinct Go map keys can collapse.** A decoded `Map` compares keys with SameValueZero, so keys Go keeps apart but JavaScript sees as equal become one entry, the last one read winning: `int(1)`, `int64(1)` and `uint(1)` in a `map[any]T` all decode to `1n`, every NaN key in a `map[float64]T` decodes to the same `NaN`, and with `stringErrors: 'replace'` invalid UTF-8 keys can decode to the same string. Struct and array keys decode to fresh objects and never collapse, but `get()` cannot find them by value: iterate instead. With `wrapInterfaces`, the keys of a `map[any]T` are `GobInterface`s, which never collapse either.
+- **Distinct Go map keys can be equal here.** A decoded `Map` compares keys with SameValueZero, so keys Go keeps apart can be one key: `int(1)`, `int64(1)` and `uint(1)` in a `map[any]T` all decode to `1n`, every NaN key in a `map[float64]T` is the same `NaN`, and with `stringErrors: 'replace'` invalid UTF-8 keys can decode to the same string. A map that ends up with fewer entries than the stream sent is a `GobDecodeError`, never a silent loss: decode with `wrapInterfaces` (its `GobInterface` keys never collide), keep strict strings, and decode marshaler keys without codecs. Struct and array keys decode to fresh objects and never collide, but `get()` cannot find them by value: iterate instead.
 - **Codecs match by type name, and Go does not always send one.** A `time.Time` behind a pointer, in a map or in an array, among others, stays a `GobEncoded`; see [Values that arrive without a name](#values-that-arrive-without-a-name).
 - **Recursive types need an explicit TypeScript type** (see [Recursive types](docs/02-schemas.md#recursive-types)): a schema with `Schema.ref(() => Node)`, or a collection with an element type function, `SliceOf(() => S)`, cannot have its type inferred.
 - **`bigint` values outside `[-(2^63), 2^63-1]` throw `GobEncodeError`**, with no silent truncation.

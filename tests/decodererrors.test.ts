@@ -4,6 +4,7 @@ import { GobEncoder } from '../src/encoder.ts';
 import { decode, encode } from '../src/index.ts';
 import { EndOfStreamError, GobDecodeError, UnexpectedEndOfStreamError } from '../src/errors.ts';
 import { Schema, GOB_BYTES, GOB_INT } from '../src/types.ts';
+import { loadTestdata } from './fixtures.ts';
 
 // ---------------------------------------------------------------------------
 // Errors thrown by a registered factory (S3, T5)
@@ -162,5 +163,47 @@ describe('framing errors', () => {
     expect(dec.tryDecode()).toEqual({ ok: false });
     expect(dec.hasMore()).toBe(true);
     expect(() => dec.decode()).toThrow(UnexpectedEndOfStreamError);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Distinct Go map keys that decode equal (S12)
+//
+// Regression: a decoded map silently kept the last of several Go keys that
+// are equal as JavaScript Map keys: int(1) and int64(1) in a map[any]T
+// (both 1n), NaN keys (Map's SameValueZero makes every NaN one key), and
+// strings that 'replace' decoding maps to the same U+FFFD text. A map that
+// ends up with fewer entries than the stream sent is now a GobDecodeError.
+// ---------------------------------------------------------------------------
+
+describe('map keys distinct in Go but equal here', () => {
+  test('NaN keys of a map[float64]T', () => {
+    const { gobBytes } = loadTestdata('map_nan_keys');
+    expect(() => decode(gobBytes)).toThrow(
+      'a map of 2 entries in the stream decodes to 1: 1 of its keys are distinct in Go but equal here',
+    );
+  });
+
+  test('the message names the remedies', () => {
+    let message = '';
+    try {
+      decode(loadTestdata('map_any_typed').gobBytes);
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toContain('DecodeOptions.wrapInterfaces');
+    expect(message).toContain("stringErrors 'strict'");
+    expect(message).toContain('without codecs');
+  });
+
+  test('the error skips the map, and the decoder reads on', () => {
+    const dec = new GobDecoder(new Uint8Array([...loadTestdata('map_nan_keys').gobBytes, ...encode(5n)]));
+    expect(() => dec.decode()).toThrow(GobDecodeError);
+    expect(dec.decode<bigint>()).toBe(5n);
+  });
+
+  test('with wrapInterfaces, interface keys of different Go types stay apart', () => {
+    const m = decode<Map<unknown, unknown>>(loadTestdata('map_any_typed').gobBytes, { wrapInterfaces: true });
+    expect(m.size).toBe(5);
   });
 });

@@ -142,15 +142,16 @@ describe('GobInterface', () => {
     expect(v).toEqual(new Uint8Array([1, 2]));
   });
 
-  test('Go keys that are distinct but equal in JavaScript collapse (documented)', () => {
+  test('Go keys that are distinct but equal in JavaScript are a GobDecodeError, unless wrapped', () => {
     // map[any]int{int(1): 1, int64(1): 2, uint(1): 3}: three keys in Go.
     const m = new Map<unknown, bigint>([
       [goInt(1n), 1n],
       [new GobInterface('int64', GOB_INT, 1n), 2n],
       [new GobInterface('uint', GOB_UINT, 1n), 3n],
     ]);
-    const back = decode<Map<unknown, bigint>>(encode(m, { keyType: GOB_INTERFACE, elemType: GOB_INT }));
-    expect([...back]).toEqual([[1n, 3n]]);
+    const bytes = encode(m, { keyType: GOB_INTERFACE, elemType: GOB_INT });
+    expect(() => decode(bytes)).toThrow('2 of its keys are distinct in Go but equal here');
+    expect(decode<Map<unknown, bigint>>(bytes, { wrapInterfaces: true }).size).toBe(3);
   });
 
   test('misuse is a GobEncodeError', () => {

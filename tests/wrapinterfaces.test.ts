@@ -56,9 +56,9 @@ describe('wrapInterfaces off: interface values decode bare, as before', () => {
     expect(vs.some(v => v instanceof GobInterface)).toBe(false);
   });
 
-  test('Go\'s int(1) and int64(1) map keys collapse into one', () => {
-    const m = new GobDecoder(loadTestdata('map_any_typed').gobBytes).decode<Map<unknown, bigint>>();
-    expect(m.size).toBe(4);
+  test('Go\'s int(1) and int64(1) map keys, equal unwrapped, are a GobDecodeError', () => {
+    expect(() => new GobDecoder(loadTestdata('map_any_typed').gobBytes).decode())
+      .toThrow('1 of its keys are distinct in Go but equal here');
   });
 });
 
@@ -175,9 +175,12 @@ describe('wrapInterfaces on: every non-nil interface value is a GobInterface', (
     expect(() => new GobDecoder(stream.bytes(), wrap).decode()).toThrow(GobDecodeError);
   });
 
-  // Every fixture but the large budget streams and the one whose strings are
-  // not UTF-8, which do not decode with the default options.
-  const fixtures = TESTDATA_NAMES.filter(n => !n.startsWith('zero_value_budget_') && n !== 'map_invalid_utf8');
+  // Every fixture but the large budget streams, the one whose strings are
+  // not UTF-8 and the one with NaN keys, which do not decode with the
+  // default options.
+  const fixtures = TESTDATA_NAMES.filter(
+    n => !n.startsWith('zero_value_budget_') && n !== 'map_invalid_utf8' && n !== 'map_nan_keys',
+  );
 
   test('unwrapped, every fixture decodes as it does without the option', () => {
     // Except the map whose keys collapse without it.

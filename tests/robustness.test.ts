@@ -368,11 +368,13 @@ function feedBytewise(bytes: Uint8Array, options?: DecodeOptions): { values: unk
 }
 
 describe('truncation', () => {
-  for (const name of SMALL_FIXTURES) {
+  // Two fixtures never decode: their map keys are distinct in Go but equal
+  // here (NaN keys; invalid UTF-8 keys, strict or replaced), and one decodes
+  // only with wrapInterfaces, which keeps its int and int64 keys apart.
+  for (const name of SMALL_FIXTURES.filter(n => n !== 'map_invalid_utf8' && n !== 'map_nan_keys')) {
     test(`every cut of ${name} ends cleanly or as unexpected EOF`, () => {
       const bytes = new Uint8Array(loadTestdata(name).gobBytes);
-      // The one fixture with invalid UTF-8 decodes only with replacement.
-      const opts: DecodeOptions | undefined = name === 'map_invalid_utf8' ? { stringErrors: 'replace' } : undefined;
+      const opts: DecodeOptions | undefined = name === 'map_any_typed' ? { wrapInterfaces: true } : undefined;
       const whole = [...new GobDecoder(bytes, opts)].map(normalize);
 
       // Fed a byte at a time, the decoder yields the same values: a value

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -727,6 +728,14 @@ func main() {
 	genSorted(dir, "map_nil_key_last",
 		map[interface{}]int{nil: 1, "a": 2}, []string{"\x06string", "\x04\x00\x02"},
 		M{"type": "map_nil_key", "entries": []M{{"key": "a", "value": 2}, {"key": nil, "value": 1}}})
+
+	// --- Distinct Go map keys that are equal in JavaScript ---
+	// Two NaN keys: unequal in Go, so two entries, but one key to a Map.
+	nanKeys := map[float64]int{}
+	nanKeys[math.NaN()] = 1
+	nanKeys[math.NaN()] = 2
+	genSorted(dir, "map_nan_keys", nanKeys, []string{"\xf8\x7f\x02", "\xf8\x7f\x04"},
+		M{"type": "map_nan_keys", "entries": 2})
 
 	// --- A top-level nil interface: Encode(&x) for a nil x of type any ---
 	gen(dir, "iface_nil_top_level",

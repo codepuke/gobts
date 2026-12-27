@@ -29,7 +29,7 @@ const GOB_ENCODED_FIXTURES = new Set([
   'map_invalid_utf8', 'struct_recursive', 'map_nil_key', 'struct_slice_cycle',
   'zero_value_budget_fits', 'zero_value_budget_exceeds', 'time_unnamed',
   'cycle_fields', 'cycle_top_level', 'map_any_typed', 'iface_wrap_fields', 'iface_wrap_top_level',
-  'struct_empty_map', 'map_nil_key_last',
+  'struct_empty_map', 'map_nil_key_last', 'map_nan_keys',
 ]);
 
 // ---------------------------------------------------------------------------

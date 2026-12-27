@@ -45,7 +45,7 @@ export interface DecodeOptions {
    * What to do with a string that is not valid UTF-8, which a Go string may
    * be. `'strict'` (the default) throws `GobDecodeError`. `'replace'` decodes
    * it with U+FFFD replacement characters, losing the original bytes, so
-   * distinct strings can decode equal (and collapse as map keys).
+   * distinct strings can decode equal (as map keys, a `GobDecodeError`).
    */
   stringErrors?: 'strict' | 'replace';
   registry?: Map<string, (fields: Record<string, unknown>) => unknown>;
@@ -717,6 +717,18 @@ export class GobDecoder {
       const key = this._decodeValue(keyTypeId);
       const val = this._decodeValue(elemTypeId);
       result.set(key, val);
+    }
+    // Keys Go keeps apart can be one Map key: int(1) and int64(1) in a
+    // map[any]T both decode to 1n, every NaN is one key under SameValueZero,
+    // and 'replace' strings can decode alike. Losing entries silently is
+    // worse than refusing the map.
+    if (result.size !== Number(count)) {
+      const lost = Number(count) - result.size;
+      throw new GobDecodeError(
+        `a map of ${count} entries in the stream decodes to ${result.size}: ${lost} of its keys are distinct in Go but equal here ` +
+          '(int and int64 interface keys both decode to the same bigint, NaN keys are one Map key, and replaced strings can be equal). ' +
+          "Decode with DecodeOptions.wrapInterfaces to keep interface keys of different Go types apart, decode marshaler keys without codecs, or keep stringErrors 'strict'",
+      );
     }
     return result;
   }

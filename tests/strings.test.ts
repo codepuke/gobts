@@ -31,11 +31,14 @@ describe('strings that are not valid UTF-8', () => {
     expect(() => decode(gobBytes, { stringErrors: 'strict' })).toThrow(GobDecodeError);
   });
 
-  test("'replace' decodes with U+FFFD, and the two keys collapse into one", () => {
+  test("'replace' decodes with U+FFFD, and two keys that become one are a GobDecodeError", () => {
     const entries = (expected as { entries: Array<{ key_hex: string; value: number }> }).entries;
     expect(entries.map(e => e.key_hex)).toEqual(['fe', 'ff']);
-    const m = decode<Map<string, bigint>>(gobBytes, { stringErrors: 'replace' });
-    expect([...m]).toEqual([['�', BigInt(entries[1]!.value)]]);
+    expect(() => decode(gobBytes, { stringErrors: 'replace' })).toThrow('1 of its keys are distinct in Go but equal here');
+    const S = new Schema('S', { Str: GOB_STRING });
+    const bytes = new Uint8Array(encode({ Str: 'ab' }, { schema: S }));
+    bytes[bytes.length - 3] = 0xff; // 'a' becomes an invalid byte
+    expect((decode<GobObject>(bytes, { stringErrors: 'replace' })).get('Str')).toBe('\uFFFDb');
   });
 
   test('a strict failure skips the corrupt message, as other corrupt data does', () => {

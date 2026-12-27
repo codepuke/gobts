@@ -39,17 +39,19 @@ title: Limitations and Performance
   length in the struct's schema.
 - **Map ordering is non-deterministic**, so byte-level comparison of
   map-containing streams is unreliable. Compare decoded values.
-- **Distinct Go map keys can collapse.** A decoded map is a JavaScript `Map`,
-  which compares keys with SameValueZero, so keys Go keeps apart but JavaScript
-  sees as equal become one entry, and the last one read wins. In a `map[any]T`,
-  `int(1)`, `int64(1)` and `uint(1)` all decode to `1n`. In a `map[float64]T`,
-  every NaN key (each unequal to the others in Go) decodes to the same `NaN`.
-  With `stringErrors: 'replace'`, invalid UTF-8 keys can decode to the same
-  string.
-  Struct and array keys decode to fresh objects, so they never collapse, but
-  `get()` cannot find them by value: iterate the map instead. With
-  `wrapInterfaces`, the keys of a `map[any]T` are `GobInterface`s, which never
-  collapse either.
+- **Distinct Go map keys can be equal here.** A decoded map is a JavaScript
+  `Map`, which compares keys with SameValueZero, so keys Go keeps apart can be
+  one key here: in a `map[any]T`, `int(1)`, `int64(1)` and `uint(1)` all decode
+  to `1n`; in a `map[float64]T`, every NaN key (each unequal to the others in
+  Go) is the same `NaN`; with `stringErrors: 'replace'`, invalid UTF-8 keys can
+  decode to the same string. Rather than keep the last of them silently, the
+  decoder throws `GobDecodeError` for a map that ends up with fewer entries
+  than the stream sent, saying how many keys were lost. Decode with
+  `wrapInterfaces` to keep interface keys apart (the keys are then
+  `GobInterface`s, which never collide), keep `stringErrors: 'strict'`, and
+  decode marshaler keys without codecs. A map with several NaN keys does not
+  decode. Struct and array keys decode to fresh objects, so they never collide,
+  but `get()` cannot find them by value: iterate the map instead.
 - **Recursive types need an explicit type.** `Schema.ref(() => Node)` lets a
   schema refer to itself, and `SliceOf(() => S)` a slice (or a map or an
   array) contain itself, but TypeScript cannot infer the type of a constant
