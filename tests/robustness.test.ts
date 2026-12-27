@@ -4,7 +4,7 @@
 // end-of-stream errors) — never a RangeError, a stack overflow, an allocation
 // sized by an untrusted count, or a silently wrong value.
 import { test, expect, describe } from 'bun:test';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { GobDecoder, DEFAULT_MAX_DEPTH, DEFAULT_ZERO_VALUE_BUDGET, MAX_MESSAGE_SIZE, type DecodeOptions } from '../src/decoder.ts';
 import { GobReader, GobWriter } from '../src/codec.ts';
 import {
@@ -526,13 +526,13 @@ function drain(bytes: Uint8Array, options?: DecodeOptions): void {
 }
 
 describe('fuzz', () => {
-  test('mutated fixtures raise only library errors', () => {
+  test('mutated fixtures raise only library errors', async () => {
     const edit = fc.record({
       at: fc.nat(),
       byte: fc.integer({ min: 0, max: 255 }),
       op: fc.constantFrom('set', 'insert', 'delete'),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(fc.constantFrom(...SMALL_FIXTURES), fc.array(edit, { minLength: 1, maxLength: 4 }), (name, edits) => {
         const bytes = Array.from(loadTestdata(name).gobBytes);
         for (const { at, byte, op } of edits) {
@@ -547,14 +547,14 @@ describe('fuzz', () => {
     );
   });
 
-  test('random bytes raise only library errors', () => {
-    fc.assert(fc.property(fc.uint8Array({ maxLength: 96 }), bytes => drain(bytes)), { numRuns: 3000 });
+  test('random bytes raise only library errors', async () => {
+    await fc.assert(fc.property(fc.uint8Array({ maxLength: 96 }), bytes => drain(bytes)), { numRuns: 3000 });
   });
 
-  test('with wrapInterfaces, which describes types as it decodes, mutated fixtures raise only library errors', () => {
+  test('with wrapInterfaces, which describes types as it decodes, mutated fixtures raise only library errors', async () => {
     const iface = SMALL_FIXTURES.filter(n => n.startsWith('iface_') || n.startsWith('map_') || n.startsWith('cycle_'));
     const edit = fc.record({ at: fc.nat(), byte: fc.integer({ min: 0, max: 255 }) });
-    fc.assert(
+    await fc.assert(
       fc.property(fc.constantFrom(...iface), fc.array(edit, { minLength: 1, maxLength: 4 }), (name, edits) => {
         const bytes = Uint8Array.from(loadTestdata(name).gobBytes);
         for (const { at, byte } of edits) bytes[at % bytes.length] = byte;

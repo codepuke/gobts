@@ -29,8 +29,8 @@ function assertRoundtrip(
   encFn: (enc: GobEncoder, v: unknown) => void,
   eqFn: (original: unknown, decoded: unknown) => void,
 ): void {
-  test(description, () => {
-    fc.assert(
+  test(description, async () => {
+    await fc.assert(
       fc.property(arb, (value) => {
         const decoded = roundtrip(value, encFn);
         eqFn(value, decoded);
@@ -121,9 +121,9 @@ describe('property: scalar round-trips', () => {
     },
   );
 
-  test('Complex round-trips (1000 runs)', () => {
+  test('Complex round-trips (1000 runs)', async () => {
     const arb = fc.record({ re: arbFiniteFloat, im: arbFiniteFloat });
-    fc.assert(
+    await fc.assert(
       fc.property(arb, ({ re, im }) => {
         const c = new Complex(re, im);
         const dec = roundtrip(c, (enc, v) => enc.encode(v));
@@ -142,12 +142,12 @@ describe('property: scalar round-trips', () => {
 describe('property: struct round-trips', () => {
   const PointSchema = new Schema('PropPoint', { X: GOB_INT, Y: GOB_INT });
 
-  test('Point{X, Y} round-trips (1000 runs)', () => {
+  test('Point{X, Y} round-trips (1000 runs)', async () => {
     const arb = fc.record({
       X: arbInt64,
       Y: arbInt64,
     });
-    fc.assert(
+    await fc.assert(
       fc.property(arb, ({ X, Y }) => {
         const enc = new GobEncoder();
         enc.encode({ X, Y }, { schema: PointSchema });
@@ -165,13 +165,13 @@ describe('property: struct round-trips', () => {
     Active: GOB_BOOL,
   });
 
-  test('Person{Name, Age, Active} round-trips including zero values (1000 runs)', () => {
+  test('Person{Name, Age, Active} round-trips including zero values (1000 runs)', async () => {
     const arb = fc.record({
       Name: arbString,
       Age: arbInt64,
       Active: arbBool,
     });
-    fc.assert(
+    await fc.assert(
       fc.property(arb, ({ Name, Age, Active }) => {
         const enc = new GobEncoder();
         enc.encode({ Name, Age, Active }, { schema: PersonSchema });
@@ -184,7 +184,7 @@ describe('property: struct round-trips', () => {
     );
   });
 
-  test('zero-valued fields are omitted — encoded bytes are smaller (100 runs)', () => {
+  test('zero-valued fields are omitted — encoded bytes are smaller (100 runs)', async () => {
     const PersonSchemaZ = new Schema('PropPersonZ', {
       Name: GOB_STRING,
       Age: GOB_INT,
@@ -194,7 +194,7 @@ describe('property: struct round-trips', () => {
       Name: fc.string({ minLength: 1, maxLength: 50 }),
       Age: fc.bigInt({ min: 1n, max: 100n }),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(arb, ({ Name, Age }) => {
         // With zeros
         const encZero = new GobEncoder();
@@ -221,9 +221,9 @@ describe('property: struct round-trips', () => {
 // ---------------------------------------------------------------------------
 
 describe('property: collection round-trips', () => {
-  test('[]int64 round-trips (1000 runs)', () => {
+  test('[]int64 round-trips (1000 runs)', async () => {
     const arb = fc.array(arbInt64, { maxLength: 50 });
-    fc.assert(
+    await fc.assert(
       fc.property(arb, (arr) => {
         const enc = new GobEncoder();
         enc.encode(arr, { elemType: GOB_INT });
@@ -237,9 +237,9 @@ describe('property: collection round-trips', () => {
     );
   });
 
-  test('[]string round-trips (1000 runs)', () => {
+  test('[]string round-trips (1000 runs)', async () => {
     const arb = fc.array(arbString, { maxLength: 20 });
-    fc.assert(
+    await fc.assert(
       fc.property(arb, (arr) => {
         const enc = new GobEncoder();
         enc.encode(arr, { elemType: GOB_STRING });
@@ -253,10 +253,10 @@ describe('property: collection round-trips', () => {
     );
   });
 
-  test('map[string]int64 round-trips (1000 runs)', () => {
+  test('map[string]int64 round-trips (1000 runs)', async () => {
     const arb = fc.array(fc.tuple(arbString, arbInt64), { maxLength: 20 })
       .map(entries => new Map(entries));
-    fc.assert(
+    await fc.assert(
       fc.property(arb, (map) => {
         const enc = new GobEncoder();
         enc.encode(map, { keyType: GOB_STRING, elemType: GOB_INT });
@@ -270,10 +270,10 @@ describe('property: collection round-trips', () => {
     );
   });
 
-  test('type-def idempotency: same schema → one type def (100 runs)', () => {
+  test('type-def idempotency: same schema → one type def (100 runs)', async () => {
     const PointSchemaIdem = new Schema('IdemPoint', { X: GOB_INT, Y: GOB_INT });
     const arb = fc.tuple(arbInt64, arbInt64, arbInt64, arbInt64);
-    fc.assert(
+    await fc.assert(
       fc.property(arb, ([x1, y1, x2, y2]) => {
         const enc = new GobEncoder();
         enc.encode({ X: x1, Y: y1 }, { schema: PointSchemaIdem });
