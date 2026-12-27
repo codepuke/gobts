@@ -82,7 +82,7 @@ These are non-negotiable. If a change seems to require violating one, stop and a
 - **`EndOfStreamError` for EOS.** `decode()` throws; `tryDecode()` returns `{ ok: false }`. Never swallow EOS silently. Only a clean end between values is EOS; a buffer that ends partway through a value is `UnexpectedEndOfStreamError` (a `GobDecodeError`), after which the decoder has rolled back so the call can be retried once `feed()` adds bytes.
 - **No external runtime dependencies.** Browser/Node/Bun built-ins only (`Uint8Array`, `DataView`, `TextEncoder`, `TextDecoder`, `Map`, `Set`, `Symbol`, `bigint`). Dev deps are fine.
 - **No `DataView` for variable-length ints.** Use it only for the fixed-width float64 → Uint8Array conversion. The uint encoding is hand-rolled byte math.
-- **Schema + `InferSchema<S>` is the primary path for types.** No decorators. No runtime validation of values against schemas — that's Zod's job.
+- **Schema + `InferSchema<S>` is the primary path for types.** No decorators. Decoded values are not validated against schemas (that's Zod's job). The encoder does check each value it writes against its field type, since JavaScript's conversions would write garbage: the JavaScript types the decoder produces (plus safe integer numbers for ints), Maps for maps, plain objects or GobObjects with no unknown keys for structs; anything else is a GobEncodeError.
 - **ESM only.** `package.json` has `"type": "module"` and an `exports` map. No CJS build.
 
 ## Gob wire format landmines
@@ -134,7 +134,7 @@ Four layers, in order of authority:
 4. **Property-based tests** via `fast-check` — catches edge cases example-based tests miss.
 
 ```bash
-bun test                                # run everything
+bun run test                            # run everything (bun test --timeout 30000)
 bun test tests/decoder.test.ts          # one file
 bun test --reporter=verbose             # verbose
 bunx tsc --noEmit                       # type-check only
@@ -143,7 +143,7 @@ go -C tests run generate_testdata.go    # regenerate fixtures (deterministic)
 go -C tests run ./go_verify struct_simple < tests/testdata/struct_simple.gob   # manual verifier check
 ```
 
-CI (`.github/workflows/test.yml`, ubuntu-latest) runs `bun install --frozen-lockfile`, gofmt and `go -C tests vet ./...` on the Go tools, `bun test` with Go installed, and both tsc checks, on every push and pull request to `main`. Keep every command in it one you have run locally.
+CI (`.github/workflows/test.yml`, ubuntu-latest) runs `bun install --frozen-lockfile`, gofmt and `go -C tests vet ./...` on the Go tools, `bun run test` (`bun test --timeout 30000`) with Go installed, and both tsc checks, on every push and pull request to `main`. Keep every command in it one you have run locally.
 
 Run `go_verify` tests early and often during encoder work. They catch symmetric bugs that TS-only round-trips will happily pass.
 

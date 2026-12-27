@@ -641,7 +641,7 @@ T4, T7, T8, X3, docs (T13), S11.
 
 ### 15. Open items found during #14
 
-- **CLAUDE.md is out of step with two changes, and was left to the user.**
+- **Resolved (lead, 2026-12-26): CLAUDE.md now says what the encoder validates and that CI runs `bun run test`.** Was: CLAUDE.md is out of step with two changes, and was left to the user.
   The brief asked this session to update it; CLAUDE.md is the agent's own
   instruction file, so it was not edited without the user. Suggested text:
   in "Core design rules", replace "No runtime validation of values against
