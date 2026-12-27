@@ -89,3 +89,78 @@ describe('an interface value naming the interface type as its concrete type', ()
     });
   }
 });
+
+// ---------------------------------------------------------------------------
+// Framing errors are fatal and sticky (S9, T9)
+//
+// Regression: after a corrupt message length the decoder never advanced:
+// every decode() repeated the error and hasMore() stayed true, so a reader
+// that logs bad values and carries on while hasMore() spun forever. A
+// framing error (a length prefix longer than 8 bytes, or a length at or past
+// MAX_MESSAGE_SIZE) now leaves the stream unusable: hasMore() is false, and
+// every later decode() or tryDecode() throws.
+// ---------------------------------------------------------------------------
+
+describe('framing errors', () => {
+  const good = encode(1n);
+  const badLength = new Uint8Array([0xf7, 1, 2, 3, 4, 5, 6, 7, 8, 9]); // a 9-byte uint
+  const tooLong = new Uint8Array([0xfc, 0x40, 0x00, 0x00, 0x00]); // 1 GiB
+  const join = (...parts: Uint8Array[]): Uint8Array => {
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let at = 0;
+    for (const p of parts) {
+      out.set(p, at);
+      at += p.length;
+    }
+    return out;
+  };
+
+  for (const [label, bad, message] of [
+    ['a 9-byte length', badLength, 'corrupt message length: 9-byte uint exceeds 64 bits'],
+    ['a length past MAX_MESSAGE_SIZE', tooLong, 'message length 1073741824 exceeds the 1073741824-byte limit'],
+  ] as const) {
+    test(`${label} is fatal, and every later call says so`, () => {
+      const dec = new GobDecoder(join(good, bad, good));
+      expect(dec.decode<bigint>()).toBe(1n);
+      expect(() => dec.decode()).toThrow(message);
+      expect(dec.hasMore()).toBe(false);
+      let later: unknown;
+      try {
+        dec.decode();
+      } catch (e) {
+        later = e;
+      }
+      expect(later).toBeInstanceOf(GobDecodeError);
+      expect((later as Error).message).toBe(`gob stream unusable after an earlier framing error: ${message}`);
+      expect(((later as Error).cause as Error).message).toBe(message);
+      expect(() => dec.tryDecode()).toThrow('gob stream unusable after an earlier framing error');
+      dec.feed(good);
+      expect(() => dec.decode()).toThrow('gob stream unusable');
+    });
+  }
+
+  test('for...of throws rather than ending quietly', () => {
+    const seen: unknown[] = [];
+    const run = (): void => {
+      for (const v of new GobDecoder(join(good, badLength, good))) seen.push(v);
+    };
+    expect(run).toThrow('corrupt message length');
+    expect(seen).toEqual([1n]);
+  });
+
+  test('an error inside a well-framed message is not sticky', () => {
+    // A message whose value has an undefined type ID, then a good one.
+    const bad = new Uint8Array([0x03, 0xff, 0xc8, 0x00]);
+    const dec = new GobDecoder(join(bad, good));
+    expect(() => dec.decode()).toThrow(GobDecodeError);
+    expect(dec.hasMore()).toBe(true);
+    expect(dec.decode<bigint>()).toBe(1n);
+  });
+
+  test('a buffer that ends inside a length prefix stays retriable', () => {
+    const dec = new GobDecoder(new Uint8Array([0xfe, 0x01]));
+    expect(dec.tryDecode()).toEqual({ ok: false });
+    expect(dec.hasMore()).toBe(true);
+    expect(() => dec.decode()).toThrow(UnexpectedEndOfStreamError);
+  });
+});

@@ -61,6 +61,15 @@ staying `true` while a partial value is buffered.
 
 :::examples end-of-stream
 
+Corrupt data inside a well-framed message is a `GobDecodeError` that skips the
+messages the value took, so the next `decode()` reads on. A corrupt message
+length is different, since nothing then says where the next message starts: a
+length prefix longer than 8 bytes, or a length at or past `MAX_MESSAGE_SIZE`,
+is a fatal framing error. After it `hasMore()` is `false`, and every later
+`decode()` or `tryDecode()`, and so a `for...of` loop, throws a
+`GobDecodeError` saying the stream is unusable, with the framing error as its
+`cause`. It never reports a clean end.
+
 ## Reading untyped structs
 
 Without a registered factory, a struct decodes to a `GobObject`: the Go type

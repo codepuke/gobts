@@ -234,6 +234,9 @@ export class GobDecoder {
   private readonly _codecRegistry: Map<string, Codec<unknown>>;
   private readonly _factory: Map<string, (fields: Record<string, unknown>) => unknown>;
   private readonly _wrap: boolean;
+  // The framing error that made the stream unusable, if one has: after a bad
+  // message length there is no telling where the next message starts.
+  private _fatal: GobDecodeError | undefined;
 
   constructor(bytes: Uint8Array = new Uint8Array(0), options?: DecodeOptions) {
     this._buf = bytes;
@@ -309,9 +312,16 @@ export class GobDecoder {
    * Throws `EndOfStreamError` when the buffer ends cleanly between values,
    * and `UnexpectedEndOfStreamError` when it ends partway through one; in
    * that case nothing is consumed, so the call can be repeated after
-   * `feed()`. Throws `GobDecodeError` on corrupt data.
+   * `feed()`. Throws `GobDecodeError` on corrupt data: inside a message,
+   * the messages read are skipped and the next call reads on; a corrupt
+   * message length (a framing error) makes every later call throw.
    */
   decode<T = unknown>(): T {
+    if (this._fatal !== undefined) {
+      throw new GobDecodeError(`gob stream unusable after an earlier framing error: ${this._fatal.message}`, {
+        cause: this._fatal,
+      });
+    }
     const start = this._pos;
     const budget = this._budget;
     this._next = start;
@@ -361,6 +371,8 @@ export class GobDecoder {
    * remaining bytes have not been fed yet. `hasMore()` tells the two apart.
    */
   tryDecode<T = unknown>(): { ok: true; value: T } | { ok: false } {
+    // After a framing error, decode() throws: the stream never ends cleanly.
+    if (this._fatal !== undefined) return { ok: true, value: this.decode<T>() };
     if (!this.hasMore()) return { ok: false };
     try {
       return { ok: true, value: this.decode<T>() };
@@ -373,9 +385,10 @@ export class GobDecoder {
   /**
    * True if the buffer has unread bytes. After `tryDecode()` returns
    * `{ ok: false }`, true means the buffer ends partway through a value.
+   * False after a framing error, which leaves the stream unusable.
    */
   hasMore(): boolean {
-    return this._pos < this._buf.length;
+    return this._fatal === undefined && this._pos < this._buf.length;
   }
 
   /**
@@ -426,7 +439,7 @@ export class GobDecoder {
     } else {
       const n = 256 - first;
       if (n > 8) {
-        throw new GobDecodeError(`corrupt message length: ${n}-byte uint exceeds 64 bits`);
+        throw this._framingError(`corrupt message length: ${n}-byte uint exceeds 64 bits`);
       }
       if (p + n > buf.length) {
         throw new UnexpectedEndOfStreamError('gob stream ends inside a message length');
@@ -434,7 +447,7 @@ export class GobDecoder {
       let v = 0n;
       for (let i = 0; i < n; i++) v = (v << 8n) | BigInt(buf[p++]!);
       if (v >= BigInt(MAX_MESSAGE_SIZE)) {
-        throw new GobDecodeError(`message length ${v} exceeds the ${MAX_MESSAGE_SIZE}-byte limit`);
+        throw this._framingError(`message length ${v} exceeds the ${MAX_MESSAGE_SIZE}-byte limit`);
       }
       len = Number(v);
     }
@@ -447,6 +460,15 @@ export class GobDecoder {
     this._next = p + len;
     if (!this._unbudgeted) this._budget += this._budgetRate * len;
     return true;
+  }
+
+  /**
+   * A framing error: fatal, and sticky. Every later decode() throws, and
+   * hasMore() is false.
+   */
+  private _framingError(message: string): GobDecodeError {
+    this._fatal = new GobDecodeError(message);
+    return this._fatal;
   }
 
   /**
