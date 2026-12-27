@@ -29,7 +29,8 @@ title: Limitations and Performance
   the decoder throws `GobDecodeError` on one that is not UTF-8, unless
   `DecodeOptions.stringErrors` is `'replace'`, which decodes invalid sequences
   as U+FFFD and loses the original bytes. Use `[]byte` for binary data.
-  Encoding a string with a lone UTF-16 surrogate writes U+FFFD in its place.
+  Encoding a string with a lone UTF-16 surrogate, which UTF-8 cannot encode,
+  is a `GobEncodeError`: the encoder never changes a string silently.
 - **`SemanticType` converts on encode only.** The decoder returns the underlying
   wire primitive; convert after decoding.
 - **A top-level array's length is not preserved.** `[3]int` decodes to a

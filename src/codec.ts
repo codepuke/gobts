@@ -7,6 +7,19 @@ import { Complex } from './types.ts';
 
 const INITIAL_CAPACITY = 256;
 
+// String.prototype.isWellFormed (ES2024: Node 20+, Bun, current browsers),
+// or undefined where the runtime lacks it.
+const wellFormed = (String.prototype as { isWellFormed?: (this: string) => boolean }).isWellFormed;
+
+// A high surrogate not followed by a low one, or a low one not preceded by
+// a high one.
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+/** The index of the first lone UTF-16 surrogate in `s`, or -1. Internal: not exported from the package. */
+export function loneSurrogateAt(s: string): number {
+  return s.search(LONE_SURROGATE);
+}
+
 export class GobWriter {
   private _buf: Uint8Array;
   private _len: number;
@@ -101,6 +114,13 @@ export class GobWriter {
   }
 
   writeString(value: string): void {
+    // TextEncoder would write a lone surrogate as U+FFFD: an encoder never
+    // changes a string silently.
+    if (wellFormed !== undefined ? !wellFormed.call(value) : loneSurrogateAt(value) !== -1) {
+      throw new GobEncodeError(
+        `the string holds a lone UTF-16 surrogate at index ${loneSurrogateAt(value)}, which UTF-8 cannot encode: a Go string is UTF-8 bytes, so binary data belongs in a []byte (GOB_BYTES)`,
+      );
+    }
     const encoded = this._enc.encode(value);
     this.writeUInt(BigInt(encoded.length));
     this.writeRaw(encoded);

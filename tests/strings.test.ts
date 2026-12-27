@@ -2,8 +2,9 @@ import { test, expect, describe } from 'bun:test';
 import { GobDecoder } from '../src/decoder.ts';
 import { GobEncoder } from '../src/encoder.ts';
 import { decode, encode } from '../src/index.ts';
-import { GobObject, Schema, GOB_INT, GOB_INTERFACE } from '../src/types.ts';
-import { GobDecodeError, UnexpectedEndOfStreamError } from '../src/errors.ts';
+import { GobObject, Schema, GOB_INT, GOB_INTERFACE, GOB_STRING } from '../src/types.ts';
+import { GobDecodeError, GobEncodeError, UnexpectedEndOfStreamError } from '../src/errors.ts';
+import { loneSurrogateAt } from '../src/codec.ts';
 import { loadTestdata } from './fixtures.ts';
 
 // A Go string may hold any bytes. gobts used to decode every string with
@@ -77,5 +78,36 @@ describe('a leading byte-order mark is part of the string', () => {
   test('round trip', () => {
     expect(decode<string>(encode('﻿'))).toBe('﻿');
     expect(decode<string>(encode('﻿﻿x'))).toBe('﻿﻿x');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Lone surrogates (S13)
+//
+// Regression: TextEncoder writes a lone UTF-16 surrogate as U+FFFD, so
+// encode('a\uD800b') silently wrote 61 ef bf bd 62. An encoder never changes
+// a string: a lone surrogate is now a GobEncodeError.
+// ---------------------------------------------------------------------------
+
+describe('strings with a lone surrogate', () => {
+  test('a top-level string, a field and a name are GobEncodeErrors', () => {
+    expect(() => encode('a\uD800b')).toThrow(GobEncodeError);
+    expect(() => encode('a\uD800b')).toThrow('the string holds a lone UTF-16 surrogate at index 1');
+    const S = new Schema('S', { Str: GOB_STRING });
+    expect(() => new GobEncoder().encode({ Str: 'x\uDC00' }, { schema: S })).toThrow(/^S\.Str: the string holds a lone UTF-16 surrogate at index 1/);
+    expect(() => new GobEncoder().encode({}, { schema: new Schema('T\uD800', {}) })).toThrow(GobEncodeError);
+  });
+
+  test('surrogate pairs are fine', () => {
+    expect(decode<string>(encode('a\u{1F600}b'))).toBe('a\u{1F600}b');
+  });
+
+  test('the fallback for runtimes without isWellFormed agrees', () => {
+    const wellFormed = (s: string): boolean => (s as unknown as { isWellFormed(): boolean }).isWellFormed();
+    for (const s of ['', 'abc', '\u{1F600}', '\uD83D\uDE00x', 'a\uD800', '\uDC00b', '\uDE00\uD83D', 'x\uD83D\uD83D\uDE00']) {
+      expect(loneSurrogateAt(s) === -1).toBe(wellFormed(s));
+    }
+    expect(loneSurrogateAt('x\uD83D\uD83D\uDE00')).toBe(1);
+    expect(loneSurrogateAt('ab\uDC00')).toBe(2);
   });
 });

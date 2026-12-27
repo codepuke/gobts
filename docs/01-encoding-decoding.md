@@ -94,8 +94,9 @@ encoder does check every value against its field type as it writes it, since
 JavaScript's own conversions would write garbage. A field takes the types its
 decoder produces: a `boolean` for `GOB_BOOL`; a `bigint` in range, or a safe
 integer `number`, for `GOB_INT` and `GOB_UINT` (non-negative); a `number` for
-`GOB_FLOAT`; a `string`, a `Uint8Array` or a `Complex` for `GOB_STRING`,
-`GOB_BYTES` and `GOB_COMPLEX`; an array for a slice or an array; a `Map` for a
+`GOB_FLOAT`; a `string` (with no lone UTF-16 surrogate, which UTF-8 cannot
+encode), a `Uint8Array` or a `Complex` for `GOB_STRING`, `GOB_BYTES` and
+`GOB_COMPLEX`; an array for a slice or an array; a `Map` for a
 map; and a `GobObject` or a plain object, with no keys its schema lacks, for a
 struct. Anything else is a `GobEncodeError` that names the field (`Outer.Items[3]
 > Point.X`), the Go type and what it got. The limits that turn a hostile stream

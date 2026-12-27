@@ -703,7 +703,7 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&p)
 - **Codecs match by type name, and Go does not always send one.** A `time.Time` behind a pointer, in a map or in an array, among others, stays a `GobEncoded`; see [Values that arrive without a name](#values-that-arrive-without-a-name).
 - **Recursive types need an explicit TypeScript type** (see [Recursive types](docs/02-schemas.md#recursive-types)): a schema with `Schema.ref(() => Node)`, or a collection with an element type function, `SliceOf(() => S)`, cannot have its type inferred.
 - **`bigint` values outside `[-(2^63), 2^63-1]` throw `GobEncodeError`**, with no silent truncation.
-- **Strings must be valid UTF-8 to decode** unless `DecodeOptions.stringErrors` is `'replace'`. Encoding a JavaScript string with a lone UTF-16 surrogate writes U+FFFD in its place, as `TextEncoder` does.
+- **Strings must be valid UTF-8 to decode** unless `DecodeOptions.stringErrors` is `'replace'`. A JavaScript string with a lone UTF-16 surrogate, which UTF-8 cannot encode, is a `GobEncodeError` rather than written with U+FFFD in its place (as `TextEncoder` would): the encoder never changes a string.
 - **`SemanticType` conversion is encode-side only.** The decoder has no schema to infer the semantic type from; it returns the underlying wire primitive (`bigint`, `number`, `string`, etc.). Apply your conversion after decoding.
 
 ## Limits
