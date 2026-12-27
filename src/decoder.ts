@@ -290,7 +290,8 @@ export class GobDecoder {
       }
     }
 
-    this._factory = options?.registry ?? new Map();
+    // A copy, as for codecs: register() must not write into the caller's Map.
+    this._factory = new Map(options?.registry ?? []);
     const wrap = options?.wrapInterfaces ?? false;
     if (typeof wrap !== 'boolean') {
       throw new RangeError(`wrapInterfaces must be a boolean, got ${String(wrap)}`);

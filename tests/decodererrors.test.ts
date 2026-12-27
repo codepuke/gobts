@@ -207,3 +207,25 @@ describe('map keys distinct in Go but equal here', () => {
     expect(m.size).toBe(5);
   });
 });
+
+// ---------------------------------------------------------------------------
+// The options' registry is copied (T8)
+//
+// Regression: the decoder kept DecodeOptions.registry itself, so register()
+// on one decoder wrote into the caller's Map, and a second decoder built from
+// the same options picked up the first one's factory.
+// ---------------------------------------------------------------------------
+
+test('register() does not write into DecodeOptions.registry', () => {
+  const registry = new Map<string, (f: Record<string, unknown>) => unknown>();
+  const options = { registry };
+  const bytes = encode({ X: 1n }, { schema: new Schema('Point', { X: GOB_INT }) });
+  const d1 = new GobDecoder(bytes, options);
+  d1.register('Point', () => 'from d1');
+  expect(registry.size).toBe(0);
+  expect(d1.decode<string>()).toBe('from d1');
+  expect(new GobDecoder(bytes, options).decode<unknown>()).not.toBe('from d1');
+  // Entries the options had are used.
+  registry.set('Point', () => 'from options');
+  expect(new GobDecoder(bytes, options).decode<string>()).toBe('from options');
+});
