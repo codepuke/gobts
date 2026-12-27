@@ -101,6 +101,19 @@ levels of a linked list through interface values, the deepest shape, and Bun
 about 6,500. Exhausting the stack, in a value or in a type that nests too
 deeply, is a `GobEncodeError` too, and the encoder is usable afterwards.
 
+### Hash flooding
+
+The limits above bound memory and nesting, but not every cost. The decoder
+builds each Go map as a JavaScript `Map`, and the engines hash number and
+`bigint` keys with fixed, unseeded functions, so a hostile stream can carry
+keys chosen offline to share a hash bucket, which makes inserting them
+quadratic. Measured: a `map[int64]T` of 20,000 such keys, about 200 KB, takes
+1.2 s to decode under Node 24 instead of 5 ms, and a `map[float64]T` of 20,000
+such keys 0.4 s under Node and 0.3 s under Bun 1.3, each four times longer for
+every doubling. gobts has no remedy that keeps decoded maps plain `Map`s, so
+when the input is untrusted, bound the bytes you accept per stream, or decode
+in a worker you can stop.
+
 ### The zero-value budget
 
 A decoded struct holds every field its type declares, with a zero value for
