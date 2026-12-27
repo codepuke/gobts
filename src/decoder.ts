@@ -727,12 +727,12 @@ export class GobDecoder {
 
     const concreteId = this._typeSequence(true);
     r.readUInt();
-    if (!this._wrap) return this._decodeTopLevel(concreteId, typeName);
-    // A registered type is never an interface type, so Go rejects this; a
-    // GobInterface cannot hold it either.
+    // A registered type is never an interface type, so Go rejects this,
+    // with or without wrapInterfaces (a GobInterface cannot hold it either).
     if (concreteId === INTERFACE) {
       throw new GobDecodeError(`interface value "${typeName}" names the interface type as its concrete type`);
     }
+    if (!this._wrap) return this._decodeTopLevel(concreteId, typeName);
     const value = this._decodeTopLevel(concreteId, typeName);
     return new GobInterface(typeName, this._schemas.describe(concreteId), value);
   }

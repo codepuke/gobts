@@ -69,3 +69,23 @@ describe('a factory that throws', () => {
     expect(() => dec.decode()).toThrow('decoding a struct of type "Envelope": its registered factory threw TypeError: bad');
   });
 });
+
+// ---------------------------------------------------------------------------
+// An interface value whose concrete type ID is 8 (S8, X1)
+//
+// Regression: without wrapInterfaces such a value decoded, as the nested
+// interface it holds (here nil, so null), and only with the option was it an
+// error. Go always refuses it: a registered type is never an interface type.
+// ---------------------------------------------------------------------------
+
+describe('an interface value naming the interface type as its concrete type', () => {
+  // A top-level interface named "main.X", concrete type 8, holding a nil interface.
+  const x1 = new Uint8Array([0x0d, 0x10, 0x00, 0x06, ...new TextEncoder().encode('main.X'), 0x10, 0x02, 0x00, 0x00]);
+
+  for (const wrapInterfaces of [false, true]) {
+    test(`is a GobDecodeError (wrapInterfaces: ${wrapInterfaces})`, () => {
+      expect(() => decode(x1, { wrapInterfaces }))
+        .toThrow('interface value "main.X" names the interface type as its concrete type');
+    });
+  }
+});
