@@ -197,6 +197,12 @@ type SameName struct {
 	B b.Point
 }
 
+// HasMap holds two maps: Go sends an empty one (count 0) and omits a nil one.
+type HasMap struct {
+	M, N map[string]int
+	X    int
+}
+
 // M is a convenience alias for building JSON sidecar maps.
 type M = map[string]interface{}
 
@@ -708,6 +714,9 @@ func main() {
 	genStream(dir, "samename_stream", []interface{}{a.Point{X: 7}, b.Point{Name: "seven"}})
 	genFresh(dir, "samename_iface", "samename_iface",
 		M{"type": "stream", "values": sameNameBoxes()})
+
+	// --- An empty map field, which Go sends, next to a nil one, which it omits ---
+	genStream(dir, "struct_empty_map", []interface{}{HasMap{M: map[string]int{}, X: 1}})
 
 	fmt.Println("Done generating test data.")
 }

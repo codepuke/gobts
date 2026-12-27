@@ -154,6 +154,13 @@ type Twins struct {
 	M map[a.Point]c.Point
 }
 
+// HasMap mirrors the type in generate_testdata.go: an empty map field is
+// sent, a nil one omitted.
+type HasMap struct {
+	M, N map[string]int
+	X    int
+}
+
 // PointMap holds one struct type as a map's key and value; Nodes holds two
 // pointers to one recursive type; WSA holds slices of the self-referential
 // SA, one field reaching it through the other's element type.
@@ -741,6 +748,20 @@ func run(testName string, data []byte) {
 			return
 		}
 		writeOK(v)
+
+	// HasMap values, with whether each map is nil: Go sends an empty map
+	// because a receiver writing to a nil one panics.
+	case "has_map":
+		v, err := decodeAll[HasMap](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		out := []map[string]interface{}{}
+		for _, h := range v {
+			out = append(out, map[string]interface{}{"M": h.M, "MNil": h.M == nil, "N": h.N, "NNil": h.N == nil, "X": h.X})
+		}
+		writeOK(out)
 
 	// --- time.Duration field ---
 	case "struct_duration":

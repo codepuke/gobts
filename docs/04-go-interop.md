@@ -172,6 +172,14 @@ or element is zero, and omits one only when it is a nil pointer (`*Point`,
 nil pointer again. An array value must have exactly its type's length: the
 encoder throws `GobEncodeError` for any other count, wherever the array is.
 
+Maps differ from slices. Go omits an empty slice field (gob cannot tell it from
+a nil one), but sends an empty map, since a receiver writing to a nil map
+panics, and omits only a nil one. So the encoder sends an empty `Map` with no
+entries, and omits a `null` one. On the way in, a nil Go map (or nil `*map`)
+and an empty one both decode to an empty `Map`, which re-encodes as an empty
+map: Go reads a non-nil map back. Set the field to `null` to send Go a nil
+map.
+
 :::examples zero-fields-omitted
 
 ## Wire format notes

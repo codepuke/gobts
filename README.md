@@ -92,7 +92,7 @@ obj.get('Y');                          // -7n
 | `[]byte` | `Uint8Array` | |
 | `[]T` | `T[]` | |
 | `[N]T` | `T[]` | N elements. An absent field (Go omits only a nil `*[N]T`) decodes to `null`, like an absent struct field. The length is kept in a decoded struct's schema, not on a top-level array |
-| `map[K]V` | `Map<K, V>` | Preserves non-string key types |
+| `map[K]V` | `Map<K, V>` | Preserves non-string key types. A nil Go map (or nil `*map`) and an empty one both decode to an empty `Map`, and re-encode as an empty map, so Go reads a non-nil map back. Set the field to `null` to send Go a nil map |
 | `struct` | `GobObject` | Or typed plain object with a registered factory |
 | `interface{}` | `unknown` | Concrete value embedded in stream; a `GobInterface` with `wrapInterfaces` |
 | `time.Time` | `Date` | With `DEFAULT_CODECS`; ms precision, UTC only |

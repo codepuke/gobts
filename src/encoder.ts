@@ -931,12 +931,14 @@ export class GobEncoder {
     // Structs and arrays are omitted only when null (a nil pointer in Go):
     // Go sends them even when all their fields or elements are zero.
     if (f.kind === 'struct' || f.kind === 'array') return false;
+    // An empty slice is omitted, as Go omits one (Len() == 0); gob cannot
+    // tell it from a nil one anyway.
     if (f.kind === 'slice') {
       return Array.isArray(value) && (value as unknown[]).length === 0;
     }
-    if (f.kind === 'map') {
-      return value instanceof Map && value.size === 0;
-    }
+    // An empty map is sent: Go omits only a nil map, since "the receiver
+    // might want to use the map" (writing to a nil one panics in Go).
+    if (f.kind === 'map') return false;
     if (f.kind === 'marshaler') return false; // marshaler values are never omitted
     return false;
   }

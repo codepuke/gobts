@@ -840,7 +840,7 @@ Using a scoped `GobReader` on the message slice gives us bounds-checking for fre
 - `Uint8Array` of length 0 → zero for `GOB_BYTES`.
 - `Complex.ZERO.equals(v)` → zero for `GOB_COMPLEX`.
 - `[]` (length 0) → zero for `SliceOf`. An array is zero only when `null` (a nil `*[N]T`); otherwise it must have exactly N elements, or `GobEncodeError`.
-- `new Map()` (size 0) → zero for `MapOf`.
+- A `MapOf` value is zero only when `null`: an empty `Map` is sent with count 0, as Go sends a non-nil empty map (a Go receiver writing to a nil map panics). An absent map field decodes to an empty `Map`, so a Go nil map comes back as an empty, non-nil one.
 - Nested struct → never zero (Go always transmits).
 
 ### Phase 5 — Public API + Type Inference
