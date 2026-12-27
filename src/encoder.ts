@@ -1,8 +1,9 @@
 import { GobWriter } from './codec.ts';
-import { GobEncodeError } from './errors.ts';
+import { GobEncodeError, isStackOverflow } from './errors.ts';
 import {
   Complex, GobEncoded, GobInterface, GobObject, Schema,
-  type ArrayField, type GobFieldType, type MapField, type MarshalerKind, type SliceField,
+  GOB_BOOL, GOB_BYTES, GOB_COMPLEX, GOB_FLOAT, GOB_INT, GOB_INTERFACE, GOB_STRING,
+  type ArrayField, type GobFieldType, type MapField, type MarshalerKind, type SemanticField, type SliceField,
 } from './types.ts';
 import type { Codec, CodecMap } from './decoder.ts';
 import {
@@ -58,6 +59,8 @@ export class GobEncoder {
   private _collectionIds: WeakMap<GobFieldType, number>;
   // Collections whose element types are being resolved.
   private readonly _resolving = new Set<GobFieldType>();
+  // Each schema's field names, for checking the keys of struct values.
+  private readonly _fieldNames = new WeakMap<Schema, ReadonlySet<string>>();
   // Collection structure (kind, element and key type IDs, length) or
   // marshaler signature → assigned type ID.
   private _collectionRegistry: Map<string, number>;
@@ -112,7 +115,7 @@ export class GobEncoder {
       this._encodeTopLevel(value, options);
     } catch (e) {
       for (const id of this._sentNow) this._sent.delete(id);
-      throw e;
+      throw asEncodeError(e);
     } finally {
       this._writers = [];
       this._sentNow = [];
@@ -124,18 +127,14 @@ export class GobEncoder {
     if (value instanceof GobInterface) {
       // A top-level interface value, as Go's Encode(&x) writes for x of
       // type any: type ID 8, then the value as a singleton.
-      const payload = new GobWriter();
-      payload.writeInt(BigInt(INTERFACE));
-      payload.writeUInt(0n);
-      this._writeInterfaceField(payload, value);
-      this._flush(this._writer(), payload);
+      this._encodeSingleton(value, GOB_INTERFACE);
       return;
     }
 
     const schema = options?.schema;
     if (schema !== undefined) {
       // Encode a struct.
-      this._encodeStruct(value as Record<string, unknown>, schema);
+      this._encodeStruct(value, schema);
       return;
     }
 
@@ -146,34 +145,34 @@ export class GobEncoder {
       const raw = value instanceof GobEncoded ? value : undefined;
       const typeName = options?.marshalerType ?? raw!.typeName;
       const marshalerKind = options?.marshalerKind ?? raw?.kind ?? this._codecFor(typeName).kind;
-      this._encodeMarshalerTopLevel(value, typeName, marshalerKind);
+      this._encodeSingleton(value, { kind: 'marshaler', typeName, marshalerKind });
       return;
     }
 
     // Infer type from value.
     if (typeof value === 'boolean') {
-      this._encodeScalar(BOOL, w => w.writeBool(value));
+      this._encodeSingleton(value, GOB_BOOL);
       return;
     }
     if (typeof value === 'bigint') {
       // Default to signed int; caller can specify schema with GOB_UINT.
-      this._encodeScalar(INT, w => w.writeInt(value));
+      this._encodeSingleton(value, GOB_INT);
       return;
     }
     if (typeof value === 'number') {
-      this._encodeScalar(FLOAT, w => w.writeFloat(value));
+      this._encodeSingleton(value, GOB_FLOAT);
       return;
     }
     if (typeof value === 'string') {
-      this._encodeScalar(STRING, w => w.writeString(value));
+      this._encodeSingleton(value, GOB_STRING);
       return;
     }
     if (value instanceof Uint8Array) {
-      this._encodeScalar(BYTES, w => w.writeBytes(value));
+      this._encodeSingleton(value, GOB_BYTES);
       return;
     }
     if (value instanceof Complex) {
-      this._encodeScalar(COMPLEX, w => w.writeComplex(value));
+      this._encodeSingleton(value, GOB_COMPLEX);
       return;
     }
     if (value instanceof GobObject) {
@@ -182,17 +181,20 @@ export class GobEncoder {
       return;
     }
     if (Array.isArray(value)) {
-      const elemType = options?.elemType ?? this._inferElemType(value);
-      this._encodeSliceTopLevel(value as unknown[], elemType, options?.arrayLength);
+      const elem = options?.elemType ?? this._inferElemType(value);
+      const length = options?.arrayLength;
+      this._encodeSingleton(value, length !== undefined ? { kind: 'array', elem, length } : { kind: 'slice', elem });
       return;
     }
     if (value instanceof Map) {
-      const keyType = options?.keyType ?? this._inferKeyType(value);
-      const elemType = options?.elemType ?? this._inferMapElemType(value);
-      this._encodeMapTopLevel(value as Map<unknown, unknown>, keyType, elemType);
+      const key = options?.keyType ?? this._inferKeyType(value);
+      const elem = options?.elemType ?? this._inferMapElemType(value);
+      this._encodeSingleton(value, { kind: 'map', key, elem });
       return;
     }
-    throw new GobEncodeError(`encode: cannot encode value of type ${typeof value}`);
+    throw new GobEncodeError(
+      `encode: cannot infer a gob type for ${describe(value)}: pass { schema } for a struct, elemType (and keyType) for an empty array or Map, or wrap the value in a GobInterface`,
+    );
   }
 
   /**
@@ -294,42 +296,29 @@ export class GobEncoder {
   }
 
   // ---------------------------------------------------------------------------
-  // Top-level scalar encoding
+  // Top-level values
   // ---------------------------------------------------------------------------
 
-  private _encodeScalar(typeId: number, writeFn: (w: GobWriter) => void): void {
-    const payload = new GobWriter();
-    // typeId encoded as signed int (positive value messages use positive int).
-    payload.writeInt(BigInt(typeId));
-    // Singleton wrapper: 0x00 + value.
-    payload.writeUInt(0n);
-    writeFn(payload);
-    this._flush(this._writer(), payload);
-  }
-
-  // ---------------------------------------------------------------------------
-  // Struct encoding
-  // ---------------------------------------------------------------------------
-
-  private _encodeMarshalerTopLevel(value: unknown, typeName: string, marshalerKind: MarshalerKind): void {
-    const ft: GobFieldType = { kind: 'marshaler', typeName, marshalerKind };
+  /**
+   * A top-level value other than a struct, as encoding/gob sends one: the
+   * type ID, then the value as a singleton (a zero delta, then the value,
+   * sent even when it is zero).
+   */
+  private _encodeSingleton(value: unknown, ft: GobFieldType): void {
     this._sendTopLevelType(ft);
-    const typeId = this._typeIdOf(ft);
-    const data = this._marshal(value, typeName, marshalerKind);
     const payload = new GobWriter();
-    payload.writeInt(BigInt(typeId));
-    payload.writeUInt(0n); // singleton wrapper
-    payload.writeUInt(BigInt(data.length));
-    payload.writeRaw(data);
+    payload.writeInt(BigInt(this._typeIdOf(ft)));
+    payload.writeUInt(0n);
+    this._writeFieldValue(payload, value, ft);
     this._flush(this._writer(), payload);
   }
 
   private _encodeGobObjectTopLevel(obj: GobObject): void {
     if (obj.schema === undefined) throw noSchema(obj);
-    this._encodeStruct(obj.fields as Record<string, unknown>, obj.schema);
+    this._encodeStruct(obj, obj.schema);
   }
 
-  private _encodeStruct(value: Record<string, unknown>, schema: Schema): void {
+  private _encodeStruct(value: unknown, schema: Schema): void {
     this._sendTopLevelType(schema);
     const payload = new GobWriter();
     // TypeId: positive int for value message.
@@ -338,7 +327,18 @@ export class GobEncoder {
     this._flush(this._writer(), payload);
   }
 
-  private _writeStructPayload(out: GobWriter, value: Record<string, unknown> | GobObject, schema: Schema): void {
+  // ---------------------------------------------------------------------------
+  // Values
+  //
+  // Each value is checked against its slot's wire type, and a value of
+  // another JavaScript type is a GobEncodeError naming where it is, the Go
+  // type and what it got: JavaScript's own conversions would write garbage
+  // (a string in a []byte field as zero bytes, in a float field as NaN).
+  // Errors are caught at each struct field, element and map entry on the way
+  // out, to add the value's position to the message (withPath).
+  // ---------------------------------------------------------------------------
+
+  private _writeStructPayload(out: GobWriter, value: unknown, schema: Schema): void {
     // A decoded struct nested in another arrives as a GobObject. One that
     // carries a schema must be of the slot's type.
     let fields: Readonly<Record<string, unknown>>;
@@ -350,21 +350,49 @@ export class GobEncoder {
         );
       }
       fields = value.fields;
-    } else {
+    } else if (isStructValue(value)) {
       fields = value;
+    } else {
+      throw mismatch(`struct ${schema.name || '(unnamed)'}`, 'a GobObject or a plain object', value);
     }
-    let prevField = -1;
-    for (let i = 0; i < schema.fields.length; i++) {
-      const [fieldName, fieldType] = schema.fields[i]!;
-      const fieldValue = fields[fieldName];
-      if (this._isZero(fieldValue, fieldType)) continue;
+    this._checkFieldNames(fields, schema);
 
-      const delta = i - prevField;
-      out.writeUInt(BigInt(delta));
-      this._writeFieldValue(out, fieldValue, fieldType);
-      prevField = i;
+    let prevField = -1;
+    let i = 0;
+    try {
+      for (; i < schema.fields.length; i++) {
+        const [fieldName, fieldType] = schema.fields[i]!;
+        const fieldValue = fields[fieldName];
+        if (this._isZero(fieldValue, fieldType)) continue;
+
+        const delta = i - prevField;
+        out.writeUInt(BigInt(delta));
+        this._writeFieldValue(out, fieldValue, fieldType);
+        prevField = i;
+      }
+    } catch (e) {
+      throw withPath(e, `${schema.name || 'struct'}.${schema.fields[i]![0]}`);
     }
     out.writeUInt(0n); // struct terminator
+  }
+
+  /**
+   * Throws for a key of a struct value that is not one of its schema's
+   * fields: a misspelt field would otherwise be dropped silently.
+   */
+  private _checkFieldNames(fields: Readonly<Record<string, unknown>>, schema: Schema): void {
+    let names = this._fieldNames.get(schema);
+    if (names === undefined) {
+      names = new Set(schema.fields.map(([name]) => name));
+      this._fieldNames.set(schema, names);
+    }
+    for (const key in fields) {
+      if (!names.has(key)) {
+        throw new GobEncodeError(
+          `struct type ${schema.name || '(unnamed)'} has no field ${JSON.stringify(key)} (its fields: ${[...names].join(', ') || 'none'})`,
+        );
+      }
+    }
   }
 
   private _writeFieldValue(out: GobWriter, value: unknown, fieldType: GobFieldType): void {
@@ -376,42 +404,48 @@ export class GobEncoder {
     }
 
     if (ft.kind === 'semantic') {
-      const wireValue = ft.encode(value);
-      this._writeFieldValue(out, wireValue, ft.wire);
+      this._writeFieldValue(out, semanticEncode(ft, value), ft.wire);
       return;
     }
 
     if (ft.kind === 'struct') {
       // Nested struct: no byte-count prefix, no type-def, just raw delta-encoded fields.
-      this._writeStructPayload(out, value as Record<string, unknown>, ft.schema);
+      this._writeStructPayload(out, value, ft.schema);
       return;
     }
 
-    if (ft.kind === 'slice') {
-      const arr = value as unknown[];
-      out.writeUInt(BigInt(arr.length));
-      for (const elem of arr) {
-        this._writeFieldValue(out, elem, ft.elem);
+    if (ft.kind === 'slice' || ft.kind === 'array') {
+      if (!Array.isArray(value)) {
+        throw mismatch(ft.kind === 'slice' ? 'slice' : `array [${ft.length}]`, 'an array', value);
       }
-      return;
-    }
-
-    if (ft.kind === 'array') {
-      const arr = value as unknown[];
-      checkArrayLength(arr, ft.length);
-      out.writeUInt(BigInt(arr.length));
-      for (const elem of arr) {
-        this._writeFieldValue(out, elem, ft.elem);
+      if (ft.kind === 'array') checkArrayLength(value, ft.length);
+      out.writeUInt(BigInt(value.length));
+      let i = 0;
+      try {
+        for (; i < value.length; i++) this._writeFieldValue(out, value[i], ft.elem);
+      } catch (e) {
+        throw withPath(e, `[${i}]`);
       }
       return;
     }
 
     if (ft.kind === 'map') {
-      const map = value as Map<unknown, unknown>;
-      out.writeUInt(BigInt(map.size));
-      for (const [k, v] of map.entries()) {
-        this._writeFieldValue(out, k, ft.key);
-        this._writeFieldValue(out, v, ft.elem);
+      if (!(value instanceof Map)) throw mismatch('map', 'a Map', value);
+      out.writeUInt(BigInt(value.size));
+      let n = 0;
+      let key: unknown;
+      let atKey = true;
+      try {
+        for (const [k, v] of value) {
+          key = k;
+          atKey = true;
+          this._writeFieldValue(out, k, ft.key);
+          atKey = false;
+          this._writeFieldValue(out, v, ft.elem);
+          n++;
+        }
+      } catch (e) {
+        throw withPath(e, atKey ? `[key ${describeKey(key, n)}]` : `[${describeKey(key, n)}]`);
       }
       return;
     }
@@ -448,50 +482,52 @@ export class GobEncoder {
         `the codec registered for marshaler type "${typeName}" writes '${codec.kind}' values, not '${kind}': a Go type's marshaler kinds need not share a format`,
       );
     }
+    let data: unknown;
     try {
-      return codec.encode(value);
+      data = codec.encode(value);
     } catch (e) {
       throw new GobEncodeError(
         `encoding a ${typeName || 'unnamed'} marshaler value: ${e instanceof Error ? e.message : String(e)}`,
         { cause: e },
       );
     }
+    if (!(data instanceof Uint8Array)) {
+      throw new GobEncodeError(`the codec for marshaler type "${typeName}" returned ${describe(data)}, not a Uint8Array`);
+    }
+    return data;
   }
 
   private _writePrimitiveField(out: GobWriter, value: unknown, typeId: number): void {
-    if (typeId === BOOL) {
-      out.writeBool(value as boolean);
-      return;
-    }
-    if (typeId === INT) {
-      const v = typeof value === 'number' ? BigInt(value) : value as bigint;
-      out.writeInt(v);
-      return;
-    }
-    if (typeId === UINT) {
-      const v = typeof value === 'number' ? BigInt(value) : value as bigint;
-      out.writeUInt(v);
-      return;
-    }
-    if (typeId === FLOAT) {
-      out.writeFloat(value as number);
-      return;
-    }
-    if (typeId === STRING) {
-      out.writeString(value as string);
-      return;
-    }
-    if (typeId === BYTES) {
-      out.writeBytes(value as Uint8Array);
-      return;
-    }
-    if (typeId === COMPLEX) {
-      out.writeComplex(value as Complex);
-      return;
-    }
-    if (typeId === INTERFACE) {
-      this._writeInterfaceField(out, value);
-      return;
+    switch (typeId) {
+      case BOOL:
+        if (typeof value !== 'boolean') throw mismatch('bool', 'a boolean', value);
+        out.writeBool(value);
+        return;
+      case INT:
+        out.writeInt(toInt64(value));
+        return;
+      case UINT:
+        out.writeUInt(toUint64(value));
+        return;
+      case FLOAT:
+        if (typeof value !== 'number') throw mismatch('float', 'a number', value);
+        out.writeFloat(value);
+        return;
+      case STRING:
+        if (typeof value !== 'string') throw mismatch('string', 'a string', value);
+        out.writeString(value);
+        return;
+      case BYTES:
+        if (!(value instanceof Uint8Array)) throw mismatch('[]byte', 'a Uint8Array', value);
+        out.writeBytes(value);
+        return;
+      case COMPLEX:
+        if (!(value instanceof Complex)) throw mismatch('complex', 'a Complex', value);
+        out.writeComplex(value);
+        return;
+      case INTERFACE:
+        this._writeInterfaceField(out, value);
+        return;
     }
     throw new GobEncodeError(`writePrimitiveField: unknown type ID ${typeId}`);
   }
@@ -539,7 +575,7 @@ export class GobEncoder {
       }
       // A semantic type converts its value, then travels as its wire type.
       while (ft.kind === 'semantic') {
-        concrete = ft.encode(concrete);
+        concrete = semanticEncode(ft, concrete);
         ft = ft.wire;
       }
     } else if (value instanceof GobObject) {
@@ -566,9 +602,8 @@ export class GobEncoder {
       ft = schema;
       concrete = value;
     } else {
-      const what = typeof value === 'object' ? 'a plain object' : `a ${typeof value}`;
       throw new GobEncodeError(
-        `interface field: cannot encode ${what} as an interface value without its Go type; wrap it, as in new GobInterface('int', GOB_INT, 42n)`,
+        `interface field: cannot encode ${describe(value)} as an interface value without its Go type: wrap it in a GobInterface with its Go name and gob type, as in new GobInterface('int', GOB_INT, 42n)${isStructValue(value) ? ', or make it a GobObject with a schema' : ''}. A value decoded with DecodeOptions.wrapInterfaces keeps both and re-encodes as it is`,
       );
     }
 
@@ -583,7 +618,7 @@ export class GobEncoder {
     this._writers.push(out);
     try {
       if (ft.kind === 'struct') {
-        this._writeStructPayload(data, concrete as Record<string, unknown> | GobObject, ft.schema);
+        this._writeStructPayload(data, concrete, ft.schema);
       } else {
         data.writeUInt(0n);
         this._writeFieldValue(data, concrete, ft);
@@ -609,43 +644,6 @@ export class GobEncoder {
       );
     }
     return named[0];
-  }
-
-  // ---------------------------------------------------------------------------
-  // Collection top-level encoding
-  // ---------------------------------------------------------------------------
-
-  private _encodeSliceTopLevel(value: unknown[], elemType: GobFieldType, arrayLength?: number): void {
-    if (arrayLength !== undefined) checkArrayLength(value, arrayLength);
-    const ft: GobFieldType = arrayLength !== undefined
-      ? { kind: 'array', elem: elemType, length: arrayLength }
-      : { kind: 'slice', elem: elemType };
-    this._sendTopLevelType(ft);
-
-    const payload = new GobWriter();
-    payload.writeInt(BigInt(this._typeIdOf(ft)));
-    // Singleton wrapper: 0x00
-    payload.writeUInt(0n);
-    payload.writeUInt(BigInt(value.length));
-    for (const elem of value) {
-      this._writeFieldValue(payload, elem, elemType);
-    }
-    this._flush(this._writer(), payload);
-  }
-
-  private _encodeMapTopLevel(value: Map<unknown, unknown>, keyType: GobFieldType, elemType: GobFieldType): void {
-    const ft: GobFieldType = { kind: 'map', key: keyType, elem: elemType };
-    this._sendTopLevelType(ft);
-
-    const payload = new GobWriter();
-    payload.writeInt(BigInt(this._typeIdOf(ft)));
-    payload.writeUInt(0n); // singleton wrapper
-    payload.writeUInt(BigInt(value.size));
-    for (const [k, v] of value.entries()) {
-      this._writeFieldValue(payload, k, keyType);
-      this._writeFieldValue(payload, v, elemType);
-    }
-    this._flush(this._writer(), payload);
   }
 
   // ---------------------------------------------------------------------------
@@ -928,7 +926,7 @@ export class GobEncoder {
     }
     if (f.kind === 'semantic') {
       // Compare against the semantic zero.
-      return value === f.zero || this._isZero(f.encode(value), f.wire);
+      return value === f.zero || this._isZero(semanticEncode(f, value), f.wire);
     }
     // Structs and arrays are omitted only when null (a nil pointer in Go):
     // Go sends them even when all their fields or elements are zero.
@@ -996,6 +994,132 @@ function checkArrayLength(arr: readonly unknown[], length: number): void {
   if (arr.length !== length) {
     throw new GobEncodeError(`array value needs exactly ${length} elements, its type's length, got ${String(arr.length)}`);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Value checks and error messages
+// ---------------------------------------------------------------------------
+
+const INT64_MIN = -(2n ** 63n);
+const INT64_MAX = 2n ** 63n - 1n;
+const UINT64_MAX = 2n ** 64n - 1n;
+
+/** A Go int's value: a bigint in int64 range, or a safe integer number. */
+function toInt64(value: unknown): bigint {
+  if (typeof value === 'bigint') {
+    if (value < INT64_MIN || value > INT64_MAX) throw mismatch('int', 'a value in int64 range', value);
+    return value;
+  }
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return BigInt(value);
+  throw mismatch('int', 'a bigint or a safe integer number', value);
+}
+
+/** A Go uint's value: a bigint in uint64 range, or a non-negative safe integer number. */
+function toUint64(value: unknown): bigint {
+  if (typeof value === 'bigint') {
+    if (value < 0n || value > UINT64_MAX) throw mismatch('uint', 'a value in uint64 range', value);
+    return value;
+  }
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return BigInt(value);
+  throw mismatch('uint', 'a non-negative bigint or safe integer number', value);
+}
+
+/**
+ * True for a value that can be a struct: an object that is none of the
+ * values of other wire types (arrays, Maps, Sets, typed arrays, Dates and the
+ * library's own value classes).
+ */
+function isStructValue(value: unknown): value is Readonly<Record<string, unknown>> {
+  return (
+    typeof value === 'object' && value !== null &&
+    !Array.isArray(value) && !(value instanceof Map) && !(value instanceof Set) &&
+    !ArrayBuffer.isView(value) && !(value instanceof Date) &&
+    !(value instanceof Complex) && !(value instanceof GobEncoded) && !(value instanceof GobInterface)
+  );
+}
+
+/** A SemanticType's wire value for `value`; an error from its `encode` becomes a GobEncodeError. */
+function semanticEncode(ft: SemanticField<unknown>, value: unknown): unknown {
+  try {
+    return ft.encode(value);
+  } catch (e) {
+    throw new GobEncodeError(`a SemanticType's encode threw for ${describe(value)}: ${errorText(e)}`, { cause: e });
+  }
+}
+
+/** The error for a value of the wrong JavaScript type for its Go type. */
+function mismatch(goType: string, wanted: string, value: unknown): GobEncodeError {
+  return new GobEncodeError(`a Go ${goType} needs ${wanted}, got ${describe(value)}`);
+}
+
+/** A value's JavaScript type, for an error message. Strings are not quoted: they may be secrets. */
+function describe(value: unknown): string {
+  if (value === null) return 'null';
+  switch (typeof value) {
+    case 'undefined': return 'undefined';
+    case 'string': return 'a string';
+    case 'number': return `the number ${String(value)}`;
+    case 'bigint': return `the bigint ${String(value)}`;
+    case 'boolean': return `the boolean ${String(value)}`;
+    case 'symbol': return 'a symbol';
+    case 'function': return 'a function';
+  }
+  if (Array.isArray(value)) return 'an array';
+  if (value instanceof Map) return 'a Map';
+  if (value instanceof Set) return 'a Set';
+  if (value instanceof Date) return 'a Date';
+  if (value instanceof Uint8Array) return 'a Uint8Array';
+  if (ArrayBuffer.isView(value)) return `a ${value.constructor.name}`;
+  if (value instanceof GobObject) return `a GobObject of type ${JSON.stringify(value.type)}`;
+  if (value instanceof GobEncoded) return `a GobEncoded of type ${JSON.stringify(value.typeName)}`;
+  if (value instanceof GobInterface) return `a GobInterface named ${JSON.stringify(value.goName)}`;
+  if (value instanceof Complex) return 'a Complex';
+  const proto: unknown = Object.getPrototypeOf(value);
+  if (proto === Object.prototype || proto === null) return 'a plain object';
+  const name = (proto as { constructor?: { name?: unknown } }).constructor?.name;
+  return typeof name === 'string' && name !== '' ? `an object of class ${name}` : 'an object';
+}
+
+/** A map key, for the position in an error message: a scalar key itself, else the entry's index. */
+function describeKey(key: unknown, index: number): string {
+  if (typeof key === 'bigint' || typeof key === 'number' || typeof key === 'boolean') return String(key);
+  if (key === null) return 'nil';
+  return `entry ${index}`;
+}
+
+function errorText(e: unknown): string {
+  return e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+}
+
+const PATH = Symbol('gobts.path');
+
+interface PathedError extends GobEncodeError {
+  [PATH]?: { readonly base: string; readonly segments: string[] };
+}
+
+/**
+ * Adds a position (`Point.X`, `[3]`, `[key 1]`) to an error thrown while
+ * encoding the value at it, and returns the error. A GobEncodeError gets the
+ * position in front of its message; any other error but a stack overflow
+ * (which encode() reports itself) is first wrapped in one, with the original
+ * as `cause`: an error thrown by user code (a getter, a SemanticType, a
+ * codec) is reported as the encoder's.
+ */
+function withPath(e: unknown, segment: string): unknown {
+  if (isStackOverflow(e)) return e;
+  const err: PathedError = e instanceof GobEncodeError ? e : new GobEncodeError(errorText(e), { cause: e });
+  const path = (err[PATH] ??= { base: err.message, segments: [] });
+  path.segments.unshift(segment);
+  let where = '';
+  for (const s of path.segments) where += where === '' || s.startsWith('[') ? s : ` > ${s}`;
+  err.message = `${where}: ${path.base}`;
+  return err;
+}
+
+/** The error encode() throws for `e`: a GobEncodeError as it is, anything else wrapped in one. */
+function asEncodeError(e: unknown): unknown {
+  if (e instanceof GobEncodeError || isStackOverflow(e)) return e;
+  return new GobEncodeError(errorText(e), { cause: e });
 }
 
 /** A struct type registered for interface slots. */

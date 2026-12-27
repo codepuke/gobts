@@ -43,3 +43,16 @@ export class UnexpectedEndOfStreamError extends GobDecodeError {
     this.name = 'UnexpectedEndOfStreamError';
   }
 }
+
+/**
+ * True for the error a JavaScript engine throws when the call stack
+ * overflows. Internal: not exported from the package.
+ */
+export function isStackOverflow(e: unknown): boolean {
+  // V8 and JavaScriptCore throw RangeError; SpiderMonkey throws InternalError.
+  return (
+    e instanceof Error &&
+    (e.name === 'RangeError' || e.name === 'InternalError') &&
+    /call stack|too much recursion/i.test(e.message)
+  );
+}

@@ -443,7 +443,7 @@ encode(box); // Go reads Box{V: Celsius(21.5)} back
 - `type` describes the concrete type: the `GOB_*` constant for a basic type, `SliceOf`/`ArrayOf`/`MapOf` for a collection, `Marshaler(name, kind)` for a marshaler, and for a struct the same `Schema` its `GobObject` carries. Structs are wrapped too; the `GobObject` inside keeps its `goName`. The decoder builds one descriptor per type and shares it.
 - A nil interface is still `null`.
 - A wrapped value re-encodes under the same name, with a type Go accepts. So `int(1)` and `int64(1)` keys of a `map[any]T` stay apart (each key is its own `GobInterface`), and a top-level interface value holding a struct re-encodes as an interface value, which Go can decode into an `any`.
-- A value a codec decoded (a `Date`) re-encodes only through the same codec: give the encoder the same codecs, or decode without codecs for a byte-exact round trip. A factory's output (`registry` or `register()`) re-encodes by field name, through the struct's schema.
+- A value a codec decoded (a `Date`) re-encodes only through the same codec: give the encoder the same codecs, or decode without codecs for a byte-exact round trip. A factory's output (`registry` or `register()`) re-encodes by field name, through the struct's schema, and may hold no other keys.
 - `decode()` of a top-level interface value returns the `GobInterface`, not the bare value, whatever `T` you pass.
 - At the top level, `encode()` infers `GOB_INTERFACE` for an array or `Map` whose first element or key is a `GobInterface`.
 
@@ -563,11 +563,13 @@ try {
 try {
   encode(2n ** 64n);
 } catch (e) {
-  if (e instanceof GobEncodeError) { /* out-of-range value or schema error */ }
+  if (e instanceof GobEncodeError) { /* a value that does not fit its field type, or a schema error */ }
 }
 ```
 
-All the library's error classes extend `GobError extends Error`. `EndOfStreamError` is a `GobError` but not a `GobDecodeError`; `UnexpectedEndOfStreamError` is a `GobDecodeError`. A `DecodeOptions` value out of range (`maxDepth`, `stringErrors`, `zeroValueBudget`, `wrapInterfaces`) throws `RangeError`. gobts does not check values against schemas, so a value that does not fit its field type (a string in a `GOB_INT` field) fails with JavaScript's own `TypeError` or `RangeError`.
+All the library's error classes extend `GobError extends Error`. `EndOfStreamError` is a `GobError` but not a `GobDecodeError`; `UnexpectedEndOfStreamError` is a `GobDecodeError`. A `DecodeOptions` value out of range (`maxDepth`, `stringErrors`, `zeroValueBudget`, `wrapInterfaces`) throws `RangeError`.
+
+Decoded values are not checked against a schema, but the encoder checks each value against its field type as it writes it, and a value of the wrong JavaScript type is a `GobEncodeError` naming the field, the Go type and what it got (`Outer.Items[3] > Point.X: a Go int needs a bigint or a safe integer number, got a string`), never JavaScript's own garbage (a string in a `[]byte` field as zero bytes, in a float field as `NaN`). A field takes the types its decoder produces, plus safe integer `number`s for `GOB_INT` and `GOB_UINT`; a map takes a `Map`, not a plain object; a struct takes a `GobObject` or a plain object, and a key its schema lacks is an error rather than dropped. An error your own code throws while encoding (a getter, a `SemanticType`, a codec) is wrapped in a `GobEncodeError` with it as the `cause`.
 
 ---
 

@@ -229,12 +229,18 @@ describe('go_verify: wrapped interface values re-encode, and Go reads the same v
     ]);
   });
 
-  maybeTest('a factory\'s output re-encodes by field name', async () => {
-    const registry = new Map([['main.Point', (f: Record<string, unknown>) => ({ ...f, extra: true })]]);
+  maybeTest('a factory\'s output re-encodes by field name, and only with the schema\'s fields', async () => {
+    class Pt { constructor(readonly X: unknown, readonly Y: unknown) {} }
+    const registry = new Map([['main.Point', (f: Record<string, unknown>) => new Pt(f['X'], f['Y'])]]);
     const values = decodeAll('iface_wrap_fields', { ...wrap, registry });
     const point = boxValue(values[5]) as GobInterface;
-    expect(point.value).toEqual({ X: 3n, Y: 4n, extra: true });
+    expect(point.value).toBeInstanceOf(Pt);
     expect(await runGoVerify('box_typed', encodeAll(values))).toEqual(sidecar('iface_wrap_fields'));
+
+    // A key the schema does not have is an error, not dropped.
+    const extra = new Map([['main.Point', (f: Record<string, unknown>) => ({ ...f, extra: true })]]);
+    expect(() => encodeAll(decodeAll('iface_wrap_fields', { ...wrap, registry: extra })))
+      .toThrow('Box.V: struct type Point has no field "extra" (its fields: X, Y)');
   });
 
   maybeTest('a value a codec decoded re-encodes through the same codec only', async () => {

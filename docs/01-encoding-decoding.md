@@ -85,13 +85,18 @@ The library's own error classes extend `GobError`, which extends `Error`.
 | `GobDecodeError` | The wire data is malformed, references an unknown type, nests deeper than `maxDepth`, overdraws the zero-value budget, holds a string that is not valid UTF-8 (unless `stringErrors: 'replace'`), or a codec rejects its bytes |
 | `UnexpectedEndOfStreamError` | The buffer ended partway through a value (a `GobDecodeError`) |
 | `EndOfStreamError` | The buffer ended cleanly between two values (a `GobError`, not a `GobDecodeError`) |
-| `GobEncodeError` | A `bigint` is out of range, a marshaler value has no codec of its kind, an interface value has no Go name or schema, or a schema is unsupported |
-| `RangeError` | A `DecodeOptions` value is out of range: `maxDepth`, `stringErrors`, `zeroValueBudget` or `wrapInterfaces`. Also raised by JavaScript itself for a `number` that is not an integer in an integer field |
-| `TypeError` | Raised by JavaScript itself when a value does not fit its field type, such as a string in a `GOB_INT` field |
+| `GobEncodeError` | A value does not fit its field type (see below), a struct value has a key its schema lacks, a marshaler value has no codec of its kind, an interface value has no Go name or schema, or a schema is unsupported. An error thrown by your own code while encoding (a getter, a `SemanticType`'s `encode`, a codec) is wrapped in one, as its `cause` |
+| `RangeError` | A `DecodeOptions` value is out of range: `maxDepth`, `stringErrors`, `zeroValueBudget` or `wrapInterfaces` |
 
 `decode<T>()` is an unchecked cast, like `as T`: it never checks the decoded
-value against `T`, and there is no runtime validation of values against a
-schema in either direction. A `bigint` outside `[-(2^63), 2^63 - 1]` raises
-`GobEncodeError` rather than truncating silently. The limits that turn a
-hostile stream into a `GobDecodeError` are listed under
-[Limits](05-limitations.md#limits).
+value against `T`, and decoded values are not checked against a schema. The
+encoder does check every value against its field type as it writes it, since
+JavaScript's own conversions would write garbage. A field takes the types its
+decoder produces: a `boolean` for `GOB_BOOL`; a `bigint` in range, or a safe
+integer `number`, for `GOB_INT` and `GOB_UINT` (non-negative); a `number` for
+`GOB_FLOAT`; a `string`, a `Uint8Array` or a `Complex` for `GOB_STRING`,
+`GOB_BYTES` and `GOB_COMPLEX`; an array for a slice or an array; a `Map` for a
+map; and a `GobObject` or a plain object, with no keys its schema lacks, for a
+struct. Anything else is a `GobEncodeError` that names the field (`Outer.Items[3]
+> Point.X`), the Go type and what it got. The limits that turn a hostile stream
+into a `GobDecodeError` are listed under [Limits](05-limitations.md#limits).

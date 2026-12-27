@@ -1089,7 +1089,9 @@ The default time and UUID codecs live at `gobts/codecs/time` and `gobts/codecs/u
 
 ### No runtime schema validation
 
-Unlike Zod, we do not validate that a decoded value matches a claimed schema at runtime. Gob is already type-safe on the wire: the wire type tells us exactly what we're reading. Runtime "does this match Schema X" validation is the caller's responsibility (and Zod's job).
+Unlike Zod, we do not validate that a decoded value matches a claimed schema at runtime. Gob is already type-safe on the wire: the wire type tells us exactly what we're reading. Runtime "does this match Schema X" validation of decoded values is the caller's responsibility (and Zod's job).
+
+The encoder is different: it checks each value against its field type as it writes it, because JavaScript's own conversions would otherwise write garbage silently (a string in a `[]byte` field as zero bytes, in a float field as `NaN`, `'false'` in a bool field as `true`). A field takes the JavaScript types its decoder produces (and a safe integer `number` for a Go int or uint); a map takes a `Map`; a struct takes a `GobObject` or an object that is not an array, `Map`, `Set`, typed array, `Date` or library value class, with no keys its schema lacks, and a struct value carrying a schema must carry its slot's (or an identical one). Anything else is a `GobEncodeError` naming the position (`Outer.Items[3] > Point.X`), the Go type and the runtime type; errors from user code (getters, `SemanticType.encode`, codecs) are wrapped in one with the original as `cause`.
 
 ---
 

@@ -1,5 +1,5 @@
 import { GobReader } from './codec.ts';
-import { EndOfStreamError, GobDecodeError, UnexpectedEndOfStreamError } from './errors.ts';
+import { EndOfStreamError, GobDecodeError, UnexpectedEndOfStreamError, isStackOverflow } from './errors.ts';
 import {
   Complex, GobEncoded, GobInterface, GobObject, KEEP_ENCODED, Schema,
   GOB_BOOL, GOB_INT, GOB_UINT, GOB_FLOAT, GOB_BYTES, GOB_STRING, GOB_COMPLEX, GOB_INTERFACE,
@@ -199,16 +199,6 @@ class MessageReader extends GobReader {
       );
     }
   }
-}
-
-/** True for the error a JavaScript engine throws when the call stack overflows. */
-function isStackOverflow(e: unknown): boolean {
-  // V8 and JavaScriptCore throw RangeError; SpiderMonkey throws InternalError.
-  return (
-    e instanceof Error &&
-    (e.name === 'RangeError' || e.name === 'InternalError') &&
-    /call stack|too much recursion/i.test(e.message)
-  );
 }
 
 // ---------------------------------------------------------------------------

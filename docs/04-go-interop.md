@@ -107,9 +107,10 @@ interface value holding a struct goes back as an interface value, which is
 what Go needs to decode it into an `any`. Two things re-encode only with help:
 a value a codec decoded (a `Date`) needs the same codec on the encoder (decode
 without codecs for a byte-exact round trip), and a factory's output
-(`registry` or `register()`) is written by field name through the struct's
-schema. With the option on, `decode()` of a top-level interface value returns
-the `GobInterface`, not the bare value.
+(`registry` or `register()`), which may hold only the struct's fields, is
+written by field name through the struct's schema. With the option on,
+`decode()` of a top-level interface value returns the `GobInterface`, not the
+bare value.
 
 A nil interface is `null` in both directions, map keys included: Go's
 `map[any]int{nil: 1, "a": 2}` decodes to a `Map` whose `get(null)` is `1n`, and
