@@ -49,10 +49,17 @@ export class UnexpectedEndOfStreamError extends GobDecodeError {
  * overflows. Internal: not exported from the package.
  */
 export function isStackOverflow(e: unknown): boolean {
-  // V8 and JavaScriptCore throw RangeError; SpiderMonkey throws InternalError.
-  return (
-    e instanceof Error &&
-    (e.name === 'RangeError' || e.name === 'InternalError') &&
-    /call stack|too much recursion/i.test(e.message)
-  );
+  if (!(e instanceof Error)) return false;
+  // No regular expression here: V8 compiles one lazily, and compiling it
+  // with the stack nearly exhausted throws a SyntaxError of its own.
+  const m = e.message;
+  switch (e.name) {
+    // V8 and JavaScriptCore: "Maximum call stack size exceeded".
+    case 'RangeError': return m.includes('call stack');
+    // SpiderMonkey: "too much recursion".
+    case 'InternalError': return m.includes('too much recursion');
+    // V8, for a regular expression first compiled near the stack's end.
+    case 'SyntaxError': return m.includes('Stack overflow');
+  }
+  return false;
 }

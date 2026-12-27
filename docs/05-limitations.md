@@ -87,6 +87,18 @@ about 1,500 levels of the deepest shape; raise the limit only with a bigger
 stack (`node --stack-size=…`). Past the stack, the overflow is still reported
 as a `GobDecodeError`.
 
+The encoder enforces the same limit, `EncodeOptions.maxDepth` (default
+`DEFAULT_MAX_DEPTH`, given to the `GobEncoder` constructor or `encode()`),
+counting levels exactly as the decoder does: one for each nested value that is
+not a basic type (a struct, a slice, an array, a map, an interface value, nil
+ones included, or a marshaler), with a top-level struct not counted. So a value
+that encodes at depth N decodes at depth N, and a deeper one is a
+`GobEncodeError` naming where it is. The JavaScript stack runs out first only
+past the default: under Node's default stack the encoder writes about 1,300
+levels of a linked list through interface values, the deepest shape, and Bun
+about 6,500. Exhausting the stack, in a value or in a type that nests too
+deeply, is a `GobEncodeError` too, and the encoder is usable afterwards.
+
 ### The zero-value budget
 
 A decoded struct holds every field its type declares, with a zero value for

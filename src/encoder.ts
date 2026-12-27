@@ -5,7 +5,7 @@ import {
   GOB_BOOL, GOB_BYTES, GOB_COMPLEX, GOB_FLOAT, GOB_INT, GOB_INTERFACE, GOB_STRING,
   type ArrayField, type GobFieldType, type MapField, type MarshalerKind, type SemanticField, type SliceField,
 } from './types.ts';
-import type { Codec, CodecMap } from './decoder.ts';
+import { DEFAULT_MAX_DEPTH, type Codec, type CodecMap } from './decoder.ts';
 import {
   BOOL, INT, UINT, FLOAT, BYTES, STRING, COMPLEX, INTERFACE,
   FIRST_USER_ID,
@@ -33,6 +33,14 @@ export interface EncodeOptions {
    * kind. A value a codec encodes must be of the codec's kind.
    */
   marshalerKind?: MarshalerKind;
+  /**
+   * Deepest nesting of values the encoder writes, counted as the decoder
+   * counts it (`DecodeOptions.maxDepth`), so a value that encodes decodes
+   * with the same limit. Deeper values are a `GobEncodeError`. Read by the
+   * constructor (and by `encode()`, which passes its options to one).
+   * Defaults to `DEFAULT_MAX_DEPTH`.
+   */
+  maxDepth?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -80,8 +88,16 @@ export class GobEncoder {
   private _sentNow: number[];
 
   private _nextId: number;
+  // Value nesting of the encode() in progress, and its limit.
+  private _depth = 0;
+  private readonly _maxDepth: number;
 
   constructor(options?: EncodeOptions) {
+    const maxDepth = options?.maxDepth ?? DEFAULT_MAX_DEPTH;
+    if (!Number.isInteger(maxDepth) || maxDepth < 1) {
+      throw new RangeError(`maxDepth must be a positive integer, got ${maxDepth}`);
+    }
+    this._maxDepth = maxDepth;
     this._outer = new GobWriter();
     this._codecRegistry = new Map();
     this._reps = new WeakMap();
@@ -111,10 +127,18 @@ export class GobEncoder {
     const stage = new GobWriter();
     this._writers = [stage];
     this._sentNow = [];
+    this._depth = 0;
+    this._resolving.clear();
     try {
       this._encodeTopLevel(value, options);
     } catch (e) {
       for (const id of this._sentNow) this._sent.delete(id);
+      if (isStackOverflow(e)) {
+        throw new GobEncodeError(
+          `encoding exhausted the JavaScript call stack: the value or its type nests too deeply; lower EncodeOptions.maxDepth (now ${this._maxDepth}), which the reader's DecodeOptions.maxDepth must allow too`,
+          { cause: e },
+        );
+      }
       throw asEncodeError(e);
     } finally {
       this._writers = [];
@@ -401,26 +425,41 @@ export class GobEncoder {
     }
   }
 
+  /**
+   * Write a value of the given type: a field, an element, a key, or a
+   * singleton's body. Every nested value passes through here, so this is
+   * where nesting depth is counted, as the decoder's _decodeValue counts it:
+   * one level for each value that is not a basic type (structs, collections,
+   * interfaces, nil ones included, and marshalers). The counted levels end
+   * when an error abandons the value; encode() resets the depth.
+   */
   private _writeFieldValue(out: GobWriter, value: unknown, fieldType: GobFieldType): void {
     const ft = fieldType as GobFieldType;
-
-    if (ft.kind === 'primitive') {
-      this._writePrimitiveField(out, value, ft.typeId);
-      return;
-    }
 
     if (ft.kind === 'semantic') {
       this._writeFieldValue(out, semanticEncode(ft, value), ft.wire);
       return;
     }
 
-    if (ft.kind === 'struct') {
-      // Nested struct: no byte-count prefix, no type-def, just raw delta-encoded fields.
-      this._writeStructPayload(out, value, ft.schema);
+    if (ft.kind === 'primitive' && ft.typeId !== INTERFACE) {
+      this._writePrimitiveField(out, value, ft.typeId);
       return;
     }
 
-    if (ft.kind === 'slice' || ft.kind === 'array') {
+    if (this._depth >= this._maxDepth) {
+      throw new GobEncodeError(
+        `value nests deeper than maxDepth (${this._maxDepth}); raise EncodeOptions.maxDepth, and the reader's DecodeOptions.maxDepth with it`,
+      );
+    }
+    // One function rather than a counting wrapper around a dispatcher: each
+    // frame per level costs stack depth.
+    this._depth++;
+    if (ft.kind === 'primitive') {
+      this._writeInterfaceField(out, value);
+    } else if (ft.kind === 'struct') {
+      // Nested struct: no byte-count prefix, no type-def, just raw delta-encoded fields.
+      this._writeStructPayload(out, value, ft.schema);
+    } else if (ft.kind === 'slice' || ft.kind === 'array') {
       if (!Array.isArray(value)) {
         throw mismatch(ft.kind === 'slice' ? 'slice' : `array [${ft.length}]`, 'an array', value);
       }
@@ -432,10 +471,7 @@ export class GobEncoder {
       } catch (e) {
         throw withPath(e, `[${i}]`);
       }
-      return;
-    }
-
-    if (ft.kind === 'map') {
+    } else if (ft.kind === 'map') {
       if (!(value instanceof Map)) throw mismatch('map', 'a Map', value);
       out.writeUInt(BigInt(value.size));
       let n = 0;
@@ -453,17 +489,14 @@ export class GobEncoder {
       } catch (e) {
         throw withPath(e, atKey ? `[key ${describeKey(key, n)}]` : `[${describeKey(key, n)}]`);
       }
-      return;
-    }
-
-    if (ft.kind === 'marshaler') {
+    } else if (ft.kind === 'marshaler') {
       const data = this._marshal(value, ft.typeName, ft.marshalerKind);
       out.writeUInt(BigInt(data.length));
       out.writeRaw(data);
-      return;
+    } else {
+      throw new GobEncodeError(`writeFieldValue: unsupported field type kind "${(ft as {kind:string}).kind}"`);
     }
-
-    throw new GobEncodeError(`writeFieldValue: unsupported field type kind "${(ft as {kind:string}).kind}"`);
+    this._depth--;
   }
 
   /** The codec registered for a marshaler type. */
@@ -530,9 +563,6 @@ export class GobEncoder {
       case COMPLEX:
         if (!(value instanceof Complex)) throw mismatch('complex', 'a Complex', value);
         out.writeComplex(value);
-        return;
-      case INTERFACE:
-        this._writeInterfaceField(out, value);
         return;
     }
     throw new GobEncodeError(`writePrimitiveField: unknown type ID ${typeId}`);
@@ -1137,10 +1167,22 @@ function withPath(e: unknown, segment: string): unknown {
   const err: PathedError = e instanceof GobEncodeError ? e : new GobEncodeError(errorText(e), { cause: e });
   const path = (err[PATH] ??= { base: err.message, segments: [] });
   path.segments.unshift(segment);
-  let where = '';
-  for (const s of path.segments) where += where === '' || s.startsWith('[') ? s : ` > ${s}`;
+  const segs = path.segments;
+  const where = segs.length <= 2 * PATH_ENDS + 1
+    ? joinPath(segs)
+    : `${joinPath(segs.slice(0, PATH_ENDS))} > (${segs.length - 2 * PATH_ENDS} more) > ${joinPath(segs.slice(-PATH_ENDS))}`;
   err.message = `${where}: ${path.base}`;
   return err;
+}
+
+// A longer path is shortened to this many positions at each end.
+const PATH_ENDS = 8;
+
+/** Positions joined: `Outer.Items[3] > Point.X`. */
+function joinPath(segments: readonly string[]): string {
+  let where = '';
+  for (const s of segments) where += where === '' || s.startsWith('[') ? s : ` > ${s}`;
+  return where;
 }
 
 /** The error encode() throws for `e`: a GobEncodeError as it is, anything else wrapped in one. */

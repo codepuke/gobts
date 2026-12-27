@@ -499,6 +499,12 @@ export interface EncodeOptions {
   codecs?: CodecMap;
   /** Registered concrete types for interface{} fields (qualified Go names). */
   registry?: Map<string, Schema>;
+  /**
+   * Deepest value nesting the encoder writes (read by the constructor),
+   * counted as the decoder counts it. Default DEFAULT_MAX_DEPTH (1000).
+   * Deeper values, and any stack exhaustion, are a GobEncodeError.
+   */
+  maxDepth?: number;
 }
 
 export interface DecodeOptions {

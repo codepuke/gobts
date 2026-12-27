@@ -567,7 +567,7 @@ try {
 }
 ```
 
-All the library's error classes extend `GobError extends Error`. `EndOfStreamError` is a `GobError` but not a `GobDecodeError`; `UnexpectedEndOfStreamError` is a `GobDecodeError`. A `DecodeOptions` value out of range (`maxDepth`, `stringErrors`, `zeroValueBudget`, `wrapInterfaces`) throws `RangeError`.
+All the library's error classes extend `GobError extends Error`. `EndOfStreamError` is a `GobError` but not a `GobDecodeError`; `UnexpectedEndOfStreamError` is a `GobDecodeError`. A `DecodeOptions` value out of range (`maxDepth`, `stringErrors`, `zeroValueBudget`, `wrapInterfaces`) throws `RangeError`, as does an `EncodeOptions.maxDepth` that is not a positive integer.
 
 Decoded values are not checked against a schema, but the encoder checks each value against its field type as it writes it, and a value of the wrong JavaScript type is a `GobEncodeError` naming the field, the Go type and what it got (`Outer.Items[3] > Point.X: a Go int needs a bigint or a safe integer number, got a string`), never JavaScript's own garbage (a string in a `[]byte` field as zero bytes, in a float field as `NaN`). A field takes the types its decoder produces, plus safe integer `number`s for `GOB_INT` and `GOB_UINT`; a map takes a `Map`, not a plain object; a struct takes a `GobObject` or a plain object, and a key its schema lacks is an error rather than dropped. An error your own code throws while encoding (a getter, a `SemanticType`, a codec) is wrapped in a `GobEncodeError` with it as the `cause`.
 
@@ -720,7 +720,7 @@ Decoding untrusted bytes is safe and bounded: a stream past any of these limits 
 | Counts and lengths | Checked against the bytes present, never allocated ahead; an array's count must equal its type's length | none |
 | Strings | Valid UTF-8 | `stringErrors` |
 
-A self-referential Go type lets a stream nest one level per byte; Node's default stack holds about 1,500 levels of the deepest shape, so raise `maxDepth` only with a bigger stack. Gob omits zero fields, so a struct value can cost far more fields than bytes; the zero-value budget allows a top-level slice of 5,156 all-zero 300-field structs and refuses 5,157. `zeroValueBudget` sets the fields allowed per byte: `0` allows only the 1 Mi floor, and `Infinity` turns the check off. An option out of range is a `RangeError`. The details are on [Limitations and Performance](docs/05-limitations.md#limits).
+A self-referential Go type lets a stream nest one level per byte; Node's default stack holds about 1,500 levels of the deepest shape, so raise `maxDepth` only with a bigger stack. The encoder enforces the same limit, counted the same way, with `EncodeOptions.maxDepth` (default `DEFAULT_MAX_DEPTH`): a value it writes decodes with the same `maxDepth`, a deeper one is a `GobEncodeError`, and so is a value or type that exhausts the stack first. Gob omits zero fields, so a struct value can cost far more fields than bytes; the zero-value budget allows a top-level slice of 5,156 all-zero 300-field structs and refuses 5,157. `zeroValueBudget` sets the fields allowed per byte: `0` allows only the 1 Mi floor, and `Infinity` turns the check off. An option out of range is a `RangeError`. The details are on [Limitations and Performance](docs/05-limitations.md#limits).
 
 ---
 
