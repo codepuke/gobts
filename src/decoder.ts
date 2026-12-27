@@ -128,6 +128,9 @@ const MAX_INTERFACE_NAME = 1024;
 
 const EMPTY = new Uint8Array(0);
 
+// The smallest buffer feed() allocates.
+const INITIAL_BUFFER = 4096;
+
 /**
  * The zero-valued fields of a struct type, built once per type: `template`
  * holds every field with its zero value (shared, immutable ones), and
@@ -206,7 +209,12 @@ class MessageReader extends GobReader {
 // ---------------------------------------------------------------------------
 
 export class GobDecoder {
+  // The stream's bytes: the first _len of _buf. _buf is the caller's array
+  // until the first feed(), then one of the decoder's own, with room to
+  // grow (see feed()).
   private _buf: Uint8Array;
+  private _len: number;
+  private _owned: boolean;
   // Start of the first message of the next value. Only a successful decode()
   // (or a corrupt one, which skips what it read) moves it.
   private _pos: number;
@@ -240,6 +248,8 @@ export class GobDecoder {
 
   constructor(bytes: Uint8Array = new Uint8Array(0), options?: DecodeOptions) {
     this._buf = bytes;
+    this._len = bytes.length;
+    this._owned = false;
     this._pos = 0;
     this._next = 0;
     const stringErrors = options?.stringErrors ?? 'strict';
@@ -288,22 +298,36 @@ export class GobDecoder {
     this._wrap = wrap;
   }
 
-  /** Append bytes to the internal buffer. */
+  /**
+   * Append bytes to the internal buffer. The bytes are copied, so the
+   * caller may reuse its array. Buffering is amortized linear: the buffer
+   * doubles when it is full, and the bytes already decoded are dropped only
+   * once they are at least half of it.
+   */
   feed(bytes: Uint8Array): void {
-    if (this._pos > 0) {
-      // Compact: drop already-consumed prefix.
-      const remaining = this._buf.subarray(this._pos);
-      const combined = new Uint8Array(remaining.length + bytes.length);
-      combined.set(remaining);
-      combined.set(bytes, remaining.length);
-      this._buf = combined;
-      this._pos = 0;
-    } else {
-      const combined = new Uint8Array(this._buf.length + bytes.length);
-      combined.set(this._buf);
-      combined.set(bytes, this._buf.length);
-      this._buf = combined;
+    if (bytes.length === 0) return;
+    if (this._owned && this._len + bytes.length <= this._buf.length) {
+      this._buf.set(bytes, this._len);
+      this._len += bytes.length;
+      return;
     }
+    // Out of room, or still the caller's array: drop the consumed prefix if
+    // it is at least half the bytes held, and grow.
+    const drop = this._pos * 2 >= this._len ? this._pos : 0;
+    const keep = this._len - drop;
+    const need = keep + bytes.length;
+    let buf = this._buf;
+    if (!this._owned || need > buf.length) {
+      buf = new Uint8Array(Math.max(INITIAL_BUFFER, need * 2));
+      buf.set(this._buf.subarray(drop, this._len));
+    } else {
+      buf.copyWithin(0, drop, this._len);
+    }
+    buf.set(bytes, keep);
+    this._buf = buf;
+    this._owned = true;
+    this._len = need;
+    this._pos -= drop;
   }
 
   /**
@@ -388,7 +412,7 @@ export class GobDecoder {
    * False after a framing error, which leaves the stream unusable.
    */
   hasMore(): boolean {
-    return this._fatal === undefined && this._pos < this._buf.length;
+    return this._fatal === undefined && this._pos < this._len;
   }
 
   /**
@@ -428,8 +452,9 @@ export class GobDecoder {
    */
   private _recvMessage(): boolean {
     const buf = this._buf;
+    const end = this._len;
     let p = this._next;
-    if (p >= buf.length) return false;
+    if (p >= end) return false;
 
     // The length prefix is a gob uint, read straight from the stream buffer.
     const first = buf[p++]!;
@@ -441,7 +466,7 @@ export class GobDecoder {
       if (n > 8) {
         throw this._framingError(`corrupt message length: ${n}-byte uint exceeds 64 bits`);
       }
-      if (p + n > buf.length) {
+      if (p + n > end) {
         throw new UnexpectedEndOfStreamError('gob stream ends inside a message length');
       }
       let v = 0n;
@@ -451,9 +476,9 @@ export class GobDecoder {
       }
       len = Number(v);
     }
-    if (len > buf.length - p) {
+    if (len > end - p) {
       throw new UnexpectedEndOfStreamError(
-        `gob stream ends inside a message: ${len} bytes declared, ${buf.length - p} buffered`,
+        `gob stream ends inside a message: ${len} bytes declared, ${end - p} buffered`,
       );
     }
     this._msg.load(buf.subarray(p, p + len));

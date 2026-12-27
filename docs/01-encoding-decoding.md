@@ -38,6 +38,8 @@ repeated. `bytes()` drains the accumulated buffer while preserving that type
 state; `reset()` clears it to start a fresh stream. On the read side a
 `GobDecoder` yields every value in the buffer, and `feed()` appends more bytes
 at any time, which is how you drive it from a socket or a chunked HTTP body.
+`feed()` copies the bytes, so you may reuse your chunk buffer, and its cost is
+linear in the bytes fed, however small the chunks.
 
 :::examples stream-multiple-values
 
