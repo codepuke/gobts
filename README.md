@@ -715,7 +715,7 @@ Decoding untrusted bytes is safe and bounded: a stream past any of these limits 
 | Message size | A body of 1 GiB or more (`MAX_MESSAGE_SIZE`) is refused before any of it is buffered. Go's own cap is 8 GiB on 64-bit platforms (1 GiB on 32-bit). | none |
 | Nesting depth | 1,000 levels (`DEFAULT_MAX_DEPTH`) | `maxDepth` |
 | Zero-value budget | 1 Mi (1,048,576) struct fields, plus 64 per byte of message body | `zeroValueBudget` |
-| Interface type name | 1,024 bytes, as in Go | none |
+| Interface type name | 1,024 bytes of UTF-8, as in Go; the encoder refuses to write a longer one (`GobEncodeError`) | none |
 | Type IDs | Go's `int32` range; a stream defines its own types from 64 up, each once, as Go does | none |
 | Counts and lengths | Checked against the bytes present, never allocated ahead; an array's count must equal its type's length | none |
 | Strings | Valid UTF-8 | `stringErrors` |

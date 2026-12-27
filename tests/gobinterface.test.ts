@@ -211,3 +211,33 @@ describe('nil interface map keys', () => {
     expect(await runGoVerify('map_any_int', encode(rewrapped, { keyType: GOB_INTERFACE, elemType: GOB_INT }))).toEqual(want);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Interface names past Go's limit (S7)
+//
+// Regression: the encoder wrote interface type names of any length, and Go's
+// decoder (and ours) refuses one over 1,024 bytes ("name too long").
+// ---------------------------------------------------------------------------
+
+describe('interface type names over 1,024 bytes', () => {
+  const Box = new Schema('Box', { V: GOB_INTERFACE });
+  const Point = new Schema('Point', { X: GOB_INT });
+  const limit = "interface type name of 1025 bytes exceeds the 1024-byte limit Go's decoder accepts";
+
+  test('a GobInterface name is checked as it is written, in UTF-8 bytes', () => {
+    const at = 'p.' + 'x'.repeat(1022);
+    const over = 'p.' + 'é'.repeat(511) + 'x'; // 2 + 1,022 + 1 bytes, 514 UTF-16 units
+    const enc = new GobEncoder();
+    enc.encode({ V: new GobInterface(at, GOB_INT, 1n) }, { schema: Box });
+    expect(new GobDecoder(enc.bytes()).decode<GobObject>().get('V')).toBe(1n);
+    expect(() => enc.encode({ V: new GobInterface(over, GOB_INT, 1n) }, { schema: Box })).toThrow(limit);
+    expect(() => encode(new GobInterface(over, GOB_INT, 1n))).toThrow(limit);
+  });
+
+  test('register() checks the name early, and a GobObject goName is checked too', () => {
+    const name = 'n'.repeat(1025);
+    expect(() => new GobEncoder().register(name, Point)).toThrow(limit);
+    const obj = new GobObject('Point', { X: 1n }, Point, name);
+    expect(() => new GobEncoder().encode({ V: obj }, { schema: Box })).toThrow(limit);
+  });
+});

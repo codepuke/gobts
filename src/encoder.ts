@@ -212,6 +212,7 @@ export class GobEncoder {
    * `goName` is its own, or else the one schema registered under its `type`.
    */
   register(goName: string, schema: Schema): void {
+    checkInterfaceName(goName);
     this._interfaceRegistry.set(this._rep(schema), { goName, schema });
   }
 
@@ -612,6 +613,7 @@ export class GobEncoder {
       );
     }
 
+    checkInterfaceName(goName);
     out.writeString(goName);
     this._sendType(this._writer(), out, ft);
     out.writeInt(BigInt(this._typeIdOf(ft)));
@@ -1145,6 +1147,22 @@ function withPath(e: unknown, segment: string): unknown {
 function asEncodeError(e: unknown): unknown {
   if (e instanceof GobEncodeError || isStackOverflow(e)) return e;
   return new GobEncodeError(errorText(e), { cause: e });
+}
+
+// encoding/gob's decoder refuses longer interface type names (decode.go,
+// "name too long"), and so does ours.
+const MAX_INTERFACE_NAME = 1024;
+
+/** Throws for an interface type name longer, in UTF-8, than Go's decoder accepts. */
+function checkInterfaceName(name: string): void {
+  // A UTF-16 unit is at most 3 bytes of UTF-8 (a surrogate pair, 4 for 2).
+  if (name.length * 3 <= MAX_INTERFACE_NAME) return;
+  const bytes = new TextEncoder().encode(name).length;
+  if (bytes > MAX_INTERFACE_NAME) {
+    throw new GobEncodeError(
+      `interface type name of ${bytes} bytes exceeds the ${MAX_INTERFACE_NAME}-byte limit Go's decoder accepts`,
+    );
+  }
 }
 
 /** A struct type registered for interface slots. */

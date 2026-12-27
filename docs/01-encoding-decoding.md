@@ -85,7 +85,7 @@ The library's own error classes extend `GobError`, which extends `Error`.
 | `GobDecodeError` | The wire data is malformed, references an unknown type, nests deeper than `maxDepth`, overdraws the zero-value budget, holds a string that is not valid UTF-8 (unless `stringErrors: 'replace'`), or a codec rejects its bytes |
 | `UnexpectedEndOfStreamError` | The buffer ended partway through a value (a `GobDecodeError`) |
 | `EndOfStreamError` | The buffer ended cleanly between two values (a `GobError`, not a `GobDecodeError`) |
-| `GobEncodeError` | A value does not fit its field type (see below), a struct value has a key its schema lacks, a marshaler value has no codec of its kind, an interface value has no Go name or schema, or a schema is unsupported. An error thrown by your own code while encoding (a getter, a `SemanticType`'s `encode`, a codec) is wrapped in one, as its `cause` |
+| `GobEncodeError` | A value does not fit its field type (see below), a struct value has a key its schema lacks, a marshaler value has no codec of its kind, an interface value has no Go name or schema, an interface type name is over the 1,024 bytes Go's decoder accepts, or a schema is unsupported. An error thrown by your own code while encoding (a getter, a `SemanticType`'s `encode`, a codec) is wrapped in one, as its `cause` |
 | `RangeError` | A `DecodeOptions` value is out of range: `maxDepth`, `stringErrors`, `zeroValueBudget` or `wrapInterfaces` |
 
 `decode<T>()` is an unchecked cast, like `as T`: it never checks the decoded
